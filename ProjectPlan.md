@@ -6,27 +6,27 @@ This repository contains a full‑stack solution that exposes an **ASP.NET Core
 ## Project Structure
 ```
 DemoAI/
-├─ api/                 # .NET Core solution (API & libraries)
-│   ├─ UserService.csproj
-│   ├─ Program.cs
-│   ├─ ApplicationDbContext.cs
-│   ├─ appsettings.json
-│   ├─ UsersController.cs
-│   ├─ Dtos.cs
-│   ├─ HermesProxy.csproj
-│   ├─ HermesClient.cs
-│   ├─ ChatController.cs
-│   └─ SchedulesController.cs
-├─ client/               # Angular 17 app
-│   ├─ src/
-│   │   ├─ app/
-│   │   │   ├─ auth.service.ts
-│   │   │   ├─ user.service.ts
-│   │   │   ├─ chat.component.ts/.html
-│   │   │   └─ settings.component.ts/.html
-│   └─ angular.json
-└─ ProjectPlan.md
+├─ DemoAIDemo.sln              # Solution file (UserService, HermesProxy, Tests)
+├─ ProjectPlan.md
+├─ .gitignore
+└─ api/
+    ├─ UserService/             # ASP.NET Core Web API (net8.0) — the main app
+    │   ├─ Program.cs           # Startup: Identity + JWT bearer auth + Swagger + Hermes typed client
+    │   ├─ ApplicationDbContext.cs   # IdentityDbContext<IdentityUser> (SQL Server / LocalDB)
+    │   ├─ UsersController.cs   # User CRUD + POST /api/users/login + POST /api/users/token-login
+    │   ├─ ChatController.cs    # POST /api/chat → HermesClient.SendChatAsync  [Authorize]
+    │   ├─ SchedulesController.cs  # POST /api/schedules → HermesClient.CreateScheduleAsync  [Authorize]
+    │   ├─ Dtos.cs              # RegisterDto, EditDto, LoginDto, TokenLoginDto
+    │   ├─ appsettings.json     # ConnectionStrings:Default (LocalDB), Jwt:Key
+    │   └─ Properties/launchSettings.json   # https://localhost:56261 / http://localhost:56262
+    ├─ HermesProxy/             # classlib (net8.0) — HTTP client for the Hermes AI agent
+    │   ├─ HermesClient.cs      # SendChatAsync, CreateScheduleAsync, in-memory refresh-token store
+    │   └─ HermesProxy.csproj
+    └─ Tests/                   # xUnit test project (net8.0)
+        ├─ Tests.csproj         # WebApplicationFactory + EF InMemory provider
+        └─ UsersControllerTests.cs
 ```
+> Note: the `client/` Angular app described in the plan does not exist yet — it is delivered in Phase 5 below.
 
 ## Phase‑by‑Phase Plan
 | Phase | Goal | Deliverables | Next Action |
@@ -47,7 +47,7 @@ dotnet ef database update
 # Run the API
 dotnet run
 ```
-The Swagger UI is available at `https://localhost:5001/swagger`.
+The Swagger UI is available at `https://localhost:56261/swagger` (ports come from `Properties/launchSettings.json`).
 
 ## How to Run Locally (Angular)
 ```bash

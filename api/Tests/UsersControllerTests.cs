@@ -1,13 +1,17 @@
 using System;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -17,6 +21,12 @@ using Xunit;
 /// </summary>
 public class InMemoryFactory : WebApplicationFactory<Program>
 {
+    // The database name must be stable for the lifetime of the factory. Generating it
+    // inside the AddDbContext options lambda would re-run that lambda once per DI scope
+    // and hand every scope its own empty in-memory database, so users created through
+    // the HTTP API would be invisible to login and to other scopes.
+    private readonly string _dbName = "TestDb-" + Guid.NewGuid();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
@@ -27,13 +37,15 @@ public class InMemoryFactory : WebApplicationFactory<Program>
             if (descriptor != null) services.Remove(descriptor);
 
             services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseInMemoryDatabase("TestDb-" + Guid.NewGuid()));
+                options.UseInMemoryDatabase(_dbName));
         });
     }
 }
 
 public class UsersControllerTests : IClassFixture<InMemoryFactory>
 {
+    private static readonly JsonSerializerOptions CaseInsensitive = new() { PropertyNameCaseInsensitive = true };
+
     private readonly HttpClient _client;
     private readonly InMemoryFactory _factory;
 
@@ -44,20 +56,41 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
     }
 
     [Fact]
-    public async Task CreateUser_ThenFetch_ThenDelete()
+    public async Task CreateUser_ThenFetch_ThenEdit_ThenDelete()
     {
         // Create
-        var reg = new { Username = "testuser", Email = "t@e.com", Password = "Pass123!" };
-        var createRes = await _client.PostAsJsonAsync("/api/users", reg);
-        createRes.EnsureSuccessStatusCode();
+        var createRes = await _client.PostAsJsonAsync("/api/users",
+            new { Username = "cruduser", Email = "crud@e.com", Password = "Pass123!" });
+        Assert.True(createRes.IsSuccessStatusCode, $"create failed: {createRes.StatusCode}");
 
-        // Fetch by id (Identity user ids are GUID strings)
-        // The create endpoint returns 200 with no body, so look the user up via login to obtain the id.
+        // Resolve the id from the same in-memory store the API uses
+        var userId = await FindUserIdAsync("cruduser");
+        Assert.False(string.IsNullOrEmpty(userId));
+
+        // Read
+        var getRes = await _client.GetAsync($"/api/users/{userId}");
+        getRes.EnsureSuccessStatusCode();
+        var fetched = await getRes.Content.ReadFromJsonAsync<UserView>(CaseInsensitive);
+        Assert.Equal("cruduser", fetched!.UserName);
+        Assert.Equal("crud@e.com", fetched.Email);
+
+        // Update
+        var putRes = await _client.PutAsJsonAsync($"/api/users/{userId}",
+            new { Username = "cruduser-renamed", Email = "renamed@e.com" });
+        Assert.True(putRes.IsSuccessStatusCode, $"edit failed: {putRes.StatusCode}");
+
+        // The renamed user can log in with the same password
         var loginRes = await _client.PostAsJsonAsync("/api/users/login",
-            new { Username = "testuser", Password = "Pass123!" });
-        loginRes.EnsureSuccessStatusCode();
-        var loginBody = await loginRes.Content.ReadFromJsonAsync<TokenResponse>();
-        Assert.False(string.IsNullOrEmpty(loginBody!.Token));
+            new { Username = "cruduser-renamed", Password = "Pass123!" });
+        Assert.True(loginRes.IsSuccessStatusCode, $"login after edit failed: {loginRes.StatusCode}");
+
+        // Delete
+        var delRes = await _client.DeleteAsync($"/api/users/{userId}");
+        Assert.True(delRes.IsSuccessStatusCode, $"delete failed: {delRes.StatusCode}");
+
+        // Gone
+        var missingRes = await _client.GetAsync($"/api/users/{userId}");
+        Assert.Equal(HttpStatusCode.NotFound, missingRes.StatusCode);
     }
 
     [Fact]
@@ -105,5 +138,264 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
         Assert.True(loginRes.IsSuccessStatusCode, $"login failed: {loginRes.StatusCode}");
     }
 
+    [Fact]
+    public async Task List_ReturnsCreatedUsers()
+    {
+        await _client.PostAsJsonAsync("/api/users",
+            new { Username = "listuser1", Email = "l1@e.com", Password = "Pass123!" });
+        await _client.PostAsJsonAsync("/api/users",
+            new { Username = "listuser2", Email = "l2@e.com", Password = "Pass123!" });
+
+        var res = await _client.GetAsync("/api/users");
+        res.EnsureSuccessStatusCode();
+        var users = await res.Content.ReadFromJsonAsync<System.Collections.Generic.List<UserView>>(CaseInsensitive);
+        Assert.NotNull(users);
+        Assert.Contains(users!, u => u.UserName == "listuser1");
+        Assert.Contains(users!, u => u.UserName == "listuser2");
+    }
+
+    [Fact]
+    public async Task Chat_WithoutToken_ReturnsUnauthorized()
+    {
+        var res = await _client.PostAsJsonAsync("/api/chat", new { Message = "hello" });
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Schedules_WithoutToken_ReturnsUnauthorized()
+    {
+        var res = await _client.PostAsJsonAsync("/api/schedules",
+            new { Name = "daily", CronExpression = "0 9 * * *", ActionUrl = "https://example.com/hook" });
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+    }
+
+    private async Task<string?> FindUserIdAsync(string username)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var mgr = scope.ServiceProvider.GetRequiredService<UserManager<IdentityUser>>();
+        var user = await mgr.FindByNameAsync(username);
+        return user?.Id;
+    }
+
     private record TokenResponse(string Token);
+    private record UserView(string Id, string UserName, string Email);
+}
+
+/// <summary>
+/// Boots the API with the Hermes typed client pointed at a recording stub, so the
+/// chat/schedule proxy pipeline (auth, routing, HermesClient) can be exercised
+/// end-to-end without a real Hermes service.
+/// </summary>
+public class HermesStubFactory : WebApplicationFactory<Program>
+{
+    public RecordingHandler Handler { get; } = new();
+    private readonly string _dbName = "HermesTestDb-" + Guid.NewGuid();
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment("Testing");
+        builder.ConfigureTestServices(services =>
+        {
+            var descriptor = services.SingleOrDefault(
+                s => s.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
+            if (descriptor != null) services.Remove(descriptor);
+
+            services.AddDbContext<ApplicationDbContext>(options =>
+                options.UseInMemoryDatabase(_dbName));
+
+            // Replace the typed client's outgoing handler with our recording stub.
+            services.AddHttpClient<HermesClient>()
+                    .ConfigurePrimaryHttpMessageHandler(() => Handler);
+        });
+    }
+}
+
+public class ChatProxyTests : IClassFixture<HermesStubFactory>
+{
+    private static readonly JsonSerializerOptions CaseInsensitive = new() { PropertyNameCaseInsensitive = true };
+
+    private readonly HttpClient _client;
+    private readonly HermesStubFactory _factory;
+
+    public ChatProxyTests(HermesStubFactory factory)
+    {
+        _factory = factory;
+        _client = factory.CreateClient();
+    }
+
+    [Fact]
+    public async Task Chat_WithToken_ForwardsToHermes_AndReturnsReply()
+    {
+        // Register + log in to obtain a JWT.
+        await _client.PostAsJsonAsync("/api/users",
+            new { Username = "chatusser", Email = "chat@e.com", Password = "Pass123!" });
+        var loginRes = await _client.PostAsJsonAsync("/api/users/login",
+            new { Username = "chatusser", Password = "Pass123!" });
+        loginRes.EnsureSuccessStatusCode();
+        var login = await loginRes.Content.ReadFromJsonAsync<TokenBody>(CaseInsensitive);
+        Assert.False(string.IsNullOrEmpty(login!.Token));
+
+        _factory.Handler.Requests.Clear();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.Token);
+
+        var res = await _client.PostAsJsonAsync("/api/chat", new { Message = "hello hermes" });
+        if (!res.IsSuccessStatusCode)
+        {
+            var wwwAuth = res.Headers.WwwAuthenticate.ToString();
+            var body = await res.Content.ReadAsStringAsync();
+            throw new InvalidOperationException($"CHAT 401 diag => WWW-Authenticate: {wwwAuth} | Body: {body} | Token: {login.Token}");
+        }
+        res.EnsureSuccessStatusCode();
+        var reply = await res.Content.ReadFromJsonAsync<ReplyBody>(CaseInsensitive);
+        Assert.Equal("stub-reply", reply!.Reply);
+
+        // The stub must have received exactly one POST to the Hermes /chat endpoint.
+        var req = Assert.Single(_factory.Handler.Requests);
+        Assert.Equal(HttpMethod.Post, req.Method);
+        Assert.Equal("https://mock.hermees.ai/v1/chat", req.Uri.ToString());
+
+        var payload = JsonSerializer.Deserialize<ChatPayload>(req.Body, CaseInsensitive);
+        Assert.Equal("hello hermes", payload!.Message);
+        Assert.False(string.IsNullOrEmpty(payload.UserId));
+    }
+
+    [Fact]
+    public async Task Schedule_WithToken_ForwardsToHermes()
+    {
+        await _client.PostAsJsonAsync("/api/users",
+            new { Username = "scheduser", Email = "sched@e.com", Password = "Pass123!" });
+        var loginRes = await _client.PostAsJsonAsync("/api/users/login",
+            new { Username = "scheduser", Password = "Pass123!" });
+        loginRes.EnsureSuccessStatusCode();
+        var login = await loginRes.Content.ReadFromJsonAsync<TokenBody>(CaseInsensitive);
+
+        _factory.Handler.Requests.Clear();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login!.Token);
+
+        var res = await _client.PostAsJsonAsync("/api/schedules",
+            new { Name = "daily", CronExpression = "0 9 * * *", ActionUrl = "https://example.com/hook" });
+        res.EnsureSuccessStatusCode();
+
+        var req = Assert.Single(_factory.Handler.Requests);
+        Assert.Equal(HttpMethod.Post, req.Method);
+        Assert.Equal("https://mock.hermees.ai/v1/schedules", req.Uri.ToString());
+
+        var payload = JsonSerializer.Deserialize<SchedulePayload>(req.Body, CaseInsensitive);
+        Assert.Equal("daily", payload!.Dto.Name);
+        Assert.Equal("0 9 * * *", payload.Dto.CronExpression);
+        Assert.Equal("https://example.com/hook", payload.Dto.ActionUrl);
+        Assert.False(string.IsNullOrEmpty(payload.UserId));
+    }
+
+    private record TokenBody(string Token);
+    private record ReplyBody(string Reply);
+    private record ChatPayload(string Message, string UserId);
+    private record SchedulePayload(ScheduleDto Dto, string UserId);
+}
+
+/// <summary>
+/// Unit tests for HermesClient itself, with a stubbed transport.
+/// </summary>
+public class HermesClientTests
+{
+    private static IConfiguration Config(string endpoint) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?>
+            {
+                ["Hermes:Endpoint"] = endpoint
+            })
+            .Build();
+
+    [Fact]
+    public async Task SendChatAsync_PostsToEndpointChat_AndReturnsReply()
+    {
+        var handler = new RecordingHandler { ResponseJson = "\"hello-from-hermes\"" };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        var reply = await client.SendChatAsync("hi there", "user-42");
+
+        Assert.Equal("hello-from-hermes", reply);
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, req.Method);
+        Assert.Equal("https://hermes.test/v1/chat", req.Uri.ToString());
+
+        var payload = JsonSerializer.Deserialize<ChatPayload>(req.Body,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.Equal("hi there", payload!.Message);
+        Assert.Equal("user-42", payload.UserId);
+    }
+
+    [Fact]
+    public async Task SendChatAsync_ThrowsOnNonSuccessStatus()
+    {
+        var handler = new RecordingHandler { Status = System.Net.HttpStatusCode.InternalServerError };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.SendChatAsync("hi", "user-1"));
+    }
+
+    [Fact]
+    public async Task CreateScheduleAsync_PostsToEndpointSchedules()
+    {
+        var handler = new RecordingHandler();
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await client.CreateScheduleAsync(new ScheduleDto("daily", "0 9 * * *", "https://example.com/hook"), "user-7");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Post, req.Method);
+        Assert.Equal("https://hermes.test/v1/schedules", req.Uri.ToString());
+
+        var payload = JsonSerializer.Deserialize<SchedulePayload>(req.Body,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        Assert.Equal("daily", payload!.Dto.Name);
+        Assert.Equal("0 9 * * *", payload.Dto.CronExpression);
+        Assert.Equal("https://example.com/hook", payload.Dto.ActionUrl);
+        Assert.Equal("user-7", payload.UserId);
+    }
+
+    [Fact]
+    public void RefreshTokenStore_RoundTripsAndOverwrites()
+    {
+        var userId = "rt-user-" + Guid.NewGuid();
+        Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
+
+        var client = new HermesClient(new HttpClient(), Config("https://hermes.test/v1"));
+        client.StoreRefreshToken(userId, "token-a").GetAwaiter().GetResult();
+        Assert.True(HermesClient.ValidateRefreshToken(userId, "token-a"));
+        Assert.False(HermesClient.ValidateRefreshToken(userId, "token-b"));
+
+        client.StoreRefreshToken(userId, "token-c").GetAwaiter().GetResult();
+        Assert.True(HermesClient.ValidateRefreshToken(userId, "token-c"));
+        Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
+    }
+
+    private record ChatPayload(string Message, string UserId);
+    private record SchedulePayload(ScheduleDto Dto, string UserId);
+}
+
+/// <summary>
+/// HttpMessageHandler stub that records every request and replies with canned JSON.
+/// </summary>
+public class RecordingHandler : HttpMessageHandler
+{
+    public System.Collections.Generic.List<RecordedRequest> Requests { get; } = new();
+    public string ResponseJson { get; set; } = "\"stub-reply\"";
+    public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
+
+    protected override async System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
+        System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
+    {
+        var body = request.Content != null
+            ? await request.Content.ReadAsStringAsync(cancellationToken)
+            : string.Empty;
+        Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, body));
+
+        return new System.Net.Http.HttpResponseMessage(Status)
+        {
+            Content = new StringContent(ResponseJson, System.Text.Encoding.UTF8, "application/json")
+        };
+    }
+
+    public record RecordedRequest(HttpMethod Method, Uri Uri, string Body);
 }

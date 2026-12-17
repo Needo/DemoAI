@@ -1,0 +1,5 @@
+AFTER-AUTH /api/users => authn=False type=''
+AFTER-AUTH /api/users/login => authn=False type=''
+AFTER-AUTH /api/chat => authn=False type=''
+AFTER-AUTH /api/users => authn=False type=''
+AFTER-AUTH /api/users/login => authn=False type=''

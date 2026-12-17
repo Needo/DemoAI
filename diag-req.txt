@@ -1,0 +1,7 @@
+POST /api/users => 200 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users/login => 200 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/chat => 401 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=
+POST /api/users => 307 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users => 500 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users/login => 307 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users/login => 500 | hadAuthHeader=False headerVal='' | authn=False | authScheme=

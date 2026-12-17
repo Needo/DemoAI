@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using System.Threading.Tasks;
 using System.Security.Claims;
 
@@ -16,6 +17,13 @@ public class UsersController : ControllerBase
         var user = new IdentityUser { UserName = dto.Username, Email = dto.Email };
         var res = await _userMgr.CreateAsync(user, dto.Password);
         return res.Succeeded ? Ok() : BadRequest(res.Errors);
+    }
+
+    [HttpGet] // List
+    public async Task<IActionResult> List([FromQuery] int take = 50)
+    {
+        var users = await _userMgr.Users.Take(take).ToListAsync();
+        return Ok(users.Select(u => new { u.Id, u.UserName, u.Email }));
     }
 
     [HttpGet("{id}")] // Read

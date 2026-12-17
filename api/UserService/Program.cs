@@ -25,7 +25,29 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateAudience = false,
             ClockSkew = TimeSpan.Zero
         };
+        opts.Events = new Microsoft.AspNetCore.Authentication.JwtBearer.JwtBearerEvents
+        {
+            OnAuthenticationFailed = ctx =>
+            {
+                System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-jwt.txt",
+                    $"[JWT-AUTH-FAILED] {ctx.Exception?.GetType().FullName}: {ctx.Exception?.Message}\n");
+                return System.Threading.Tasks.Task.CompletedTask;
+            },
+            OnTokenValidated = ctx =>
+            {
+                System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-jwt.txt", "[JWT-TOKEN-VALIDATED]\n");
+                return System.Threading.Tasks.Task.CompletedTask;
+            }
+        };
     });
+
+// Identity also registers a cookie handler, whose challenge would redirect unauthenticated
+// API calls to a login page. This is a pure API (the Angular client lives elsewhere), so
+// force challenges onto the JWT scheme to get proper 401 responses instead of redirects.
+builder.Services.PostConfigure<Microsoft.AspNetCore.Authentication.AuthenticationOptions>(options =>
+{
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+});
 
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
@@ -38,6 +60,16 @@ builder.Configuration["Hermes:ApiKey"] = "<YOUR_KEY>";
 
 var app = builder.Build();
 
+// TEMP DIAGNOSTIC
+app.Use(async (ctx, next) =>
+{
+    var hadAuthHeader = ctx.Request.Headers.ContainsKey("Authorization");
+    var authHeaderVal = ctx.Request.Headers["Authorization"].ToString();
+    await next();
+    System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-req.txt",
+        $"{ctx.Request.Method} {ctx.Request.Path} => {ctx.Response.StatusCode} | hadAuthHeader={hadAuthHeader} headerVal='{authHeaderVal.Substring(0, System.Math.Min(20, authHeaderVal.Length))}' | authn={ctx.User?.Identity?.IsAuthenticated} | authScheme={ctx.User?.Identity?.AuthenticationType}\n");
+});
+
 if (app.Environment.IsDevelopment()) app.UseDeveloperExceptionPage();
 
 app.UseSwagger();
@@ -45,6 +77,13 @@ app.UseSwaggerUI();
 
 app.UseHttpsRedirection();
 app.UseAuthentication();
+// TEMP DIAGNOSTIC: state right after the authentication middleware
+app.Use(async (ctx, next) =>
+{
+    System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-auth.txt",
+        $"AFTER-AUTH {ctx.Request.Path} => authn={ctx.User?.Identity?.IsAuthenticated} type='{ctx.User?.Identity?.AuthenticationType}'\n");
+    await next();
+});
 app.UseAuthorization();
 app.MapControllers();
 
