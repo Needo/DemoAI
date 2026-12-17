@@ -26,7 +26,7 @@ DemoAI/
         ├─ Tests.csproj         # WebApplicationFactory + EF InMemory provider
         └─ UsersControllerTests.cs
 ```
-> Note: the `client/` Angular app described in the plan does not exist yet — it is delivered in Phase 5 below.
+> `client/` holds the Angular 17 SPA (Phase 5). `db/01_identity_schema.sql` creates the Identity tables in the `DemoAI` SQL Server database.
 
 ## Phase‑by‑Phase Plan
 | Phase | Goal | Deliverables | Next Action |
@@ -35,15 +35,14 @@ DemoAI/
 | **2 – Hermes Proxy** | Implement `HermesClient`, in‑memory token store | `HermesProxy.csproj`, `HermesClient.cs` | ✅ Done
 | **3 – Endpoints** | Chat & schedule controllers that forward to Hermes | `ChatController.cs`, `SchedulesController.cs` | ✅ Done
 | **4 – Unit Tests** | Verify CRUD and proxy behavior | Test project (`api/Tests`) | To‑do
-| **5 – Angular Client** | Login, user CRUD, settings, chat UI | Components, services, routing | To‑do
+| **5 – Angular Client** | Login, user CRUD, settings, chat UI | Components, services, routing | ✅ Written (`client/`) — run `npm install` then `ng serve`
 | **6 – Docker & CI** | Containerize API, set up GitHub Actions | `Dockerfile`, `.github/workflows/ci.yml` | Optional
 | **7 – Documentation** | README + usage instructions | `README.md` | Optional
 
 ## How to Run Locally (API)
 ```bash
 cd D:\Development\DemoAI\api\UserService
-# Apply migrations (requires SQL Server or LocalDB)
-dotnet ef database update
+# Create tables first: run db/01_identity_schema.sql against the DemoAI database (SQL Server EMAAN-PC)
 # Run the API
 dotnet run
 ```
