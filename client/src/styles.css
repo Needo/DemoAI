@@ -62,6 +62,9 @@ input {
   background: #fafbff; border: 1px solid var(--border); border-radius: 10px;
   outline: none; transition: .15s;
 }
+select { font: inherit; padding: 9px 12px; color: var(--text); border: 1px solid var(--border); border-radius: 10px; background: #fafbff; }
+.log-view { height: 65vh; overflow: auto; padding: 14px; background: #111827; color: #d1fae5; border-radius: 10px; font: 13px/1.5 Consolas, monospace; }
+.log-view pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 input:focus { border-color: var(--primary); background: #fff; box-shadow: 0 0 0 4px rgba(99, 102, 241, .15); }
 label { font-size: 13px; font-weight: 600; color: var(--muted); }
 
