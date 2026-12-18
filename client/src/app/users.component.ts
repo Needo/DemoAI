@@ -10,29 +10,33 @@ interface User { id: string; userName: string; email: string; }
   imports: [FormsModule],
   template: `
     <h2>Users</h2>
-    <div>
+    <div class="card row">
       <input placeholder="Username" [(ngModel)]="nu.username" name="nu">
       <input placeholder="Email" [(ngModel)]="nu.email" name="ne">
       <input type="password" placeholder="Password" [(ngModel)]="nu.password" name="np">
-      <button (click)="create()">Add</button>
+      <button class="primary" (click)="create()">Add user</button>
     </div>
-    @if (error) { <p class="error">{{ error }}</p> }
+    @if (error) { <div class="error">{{ error }}</div> }
+    <div class="card table-wrap">
     <table>
-      <tr><th>Username</th><th>Email</th><th></th></tr>
+      <thead><tr><th>Username</th><th>Email</th><th></th></tr></thead>
+      <tbody>
       @for (u of users; track u.id) {
         <tr>
           @if (editing?.id === u.id) {
             <td><input [(ngModel)]="editing!.userName" name="eu"></td>
             <td><input [(ngModel)]="editing!.email" name="ee"></td>
-            <td><button (click)="save()">Save</button><button (click)="editing = null">Cancel</button></td>
+            <td class="actions"><button class="sm primary" (click)="save()">Save</button><button class="sm" (click)="editing = null">Cancel</button></td>
           } @else {
             <td>{{ u.userName }}</td>
             <td>{{ u.email }}</td>
-            <td><button (click)="edit(u)">Edit</button><button (click)="remove(u)">Delete</button></td>
+            <td class="actions"><button class="sm" (click)="edit(u)">Edit</button><button class="sm danger" (click)="remove(u)">Delete</button></td>
           }
         </tr>
       }
+      </tbody>
     </table>
+    </div>
   `
 })
 export class UsersComponent implements OnInit {

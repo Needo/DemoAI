@@ -13,11 +13,15 @@ interface Msg { me: boolean; text: string; }
     <div class="chat-log">
       @for (m of messages; track $index) {
         <div class="msg" [class.me]="m.me">{{ m.text }}</div>
+      } @empty {
+        <div class="empty">Start the conversation…</div>
       }
     </div>
-    <input size="60" placeholder="Type a message" [(ngModel)]="input" name="msg"
-           (keyup.enter)="send()" [disabled]="busy">
-    <button (click)="send()" [disabled]="busy">Send</button>
+    <div class="composer">
+      <input placeholder="Type a message" [(ngModel)]="input" name="msg"
+             (keyup.enter)="send()" [disabled]="busy">
+      <button class="primary" (click)="send()" [disabled]="busy">Send</button>
+    </div>
   `
 })
 export class ChatComponent {

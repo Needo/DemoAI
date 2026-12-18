@@ -5,3 +5,12 @@ POST /api/users => 307 | hadAuthHeader=False headerVal='' | authn=False | authSc
 POST /api/users => 500 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
 POST /api/users/login => 307 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
 POST /api/users/login => 500 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+GET / => 404 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+GET / => 404 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users => 200 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+POST /api/users/login => 200 | hadAuthHeader=False headerVal='' | authn=False | authScheme=
+GET /api/users => 200 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=
+PUT /api/users/3c3be1a8-d751-470a-94fa-2895d6c50f90 => 200 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=
+GET /api/users => 200 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=
+GET /api/users => 200 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=
+GET /api/users => 200 | hadAuthHeader=True headerVal='Bearer eyJhbGciOiJIU' | authn=False | authScheme=

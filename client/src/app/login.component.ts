@@ -9,18 +9,20 @@ import { AuthService } from './auth.service';
   standalone: true,
   imports: [FormsModule],
   template: `
-    <h2>{{ registering ? 'Register' : 'Login' }}</h2>
-    <div><input placeholder="Username" [(ngModel)]="username" name="username"></div>
+    <div class="card auth stack">
+    <h2>{{ registering ? 'Create account' : 'Welcome back' }}</h2>
+    <input placeholder="Username" [(ngModel)]="username" name="username">
     @if (registering) {
-      <div><input placeholder="Email" [(ngModel)]="email" name="email"></div>
+      <input placeholder="Email" [(ngModel)]="email" name="email">
     }
-    <div><input type="password" placeholder="Password" [(ngModel)]="password" name="password"
-                (keyup.enter)="submit()"></div>
-    <button (click)="submit()">{{ registering ? 'Create account' : 'Login' }}</button>
+    <input type="password" placeholder="Password" [(ngModel)]="password" name="password"
+           (keyup.enter)="submit()">
+    <button class="primary" (click)="submit()">{{ registering ? 'Create account' : 'Login' }}</button>
     <button (click)="registering = !registering; error = ''">
       {{ registering ? 'Back to login' : 'Register' }}
     </button>
-    @if (error) { <p class="error">{{ error }}</p> }
+    @if (error) { <div class="error">{{ error }}</div> }
+    </div>
   `
 })
 export class LoginComponent {

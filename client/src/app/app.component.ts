@@ -8,13 +8,13 @@ import { AuthService } from './auth.service';
   imports: [RouterOutlet, RouterLink, RouterLinkActive],
   template: `
     <nav>
-      <strong style="color:#fff">Demo AI</strong>
+      <strong class="brand">Demo AI</strong>
       @if (auth.loggedIn) {
         <a routerLink="/users" routerLinkActive="active">Users</a>
         <a routerLink="/chat" routerLinkActive="active">Chat</a>
         <a routerLink="/settings" routerLinkActive="active">Settings</a>
         <span class="spacer"></span>
-        <button (click)="logout()">Logout</button>
+        <button class="sm" (click)="logout()">Logout</button>
       } @else {
         <span class="spacer"></span>
         <a routerLink="/login" routerLinkActive="active">Login</a>
