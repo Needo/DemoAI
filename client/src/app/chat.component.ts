@@ -2,8 +2,9 @@ import { Component } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { AuthService } from './auth.service';
+import { Router } from '@angular/router';
 
-interface Msg { me: boolean; text: string; stage?: string; }
+interface Msg { me: boolean; text: string; stage?: string; loginRequired?: boolean; }
 
 @Component({
   selector: 'app-chat',
@@ -13,7 +14,7 @@ interface Msg { me: boolean; text: string; stage?: string; }
     <h2>Chat</h2>
     <div class="chat-log">
       @for (m of messages; track $index) {
-        <div class="msg" [class.me]="m.me">@if (m.stage) { <small>{{m.stage}}</small><br> }{{ m.text }}</div>
+        <div class="msg" [class.me]="m.me">@if (m.stage) { <small>{{m.stage}}</small><br> }{{ m.text }}@if (m.loginRequired) { <br><button class="sm" (click)="goToLogin()">Sign in</button> }</div>
       } @empty {
         <div class="empty">Start the conversation…</div>
       }
@@ -30,7 +31,7 @@ export class ChatComponent {
   input = '';
   busy = false;
 
-  constructor(private http: HttpClient, private auth: AuthService) {}
+  constructor(private http: HttpClient, private auth: AuthService, private router: Router) {}
 
   send() {
     const text = this.input.trim();
@@ -41,7 +42,11 @@ export class ChatComponent {
     const reply: Msg = { me: false, text: '', stage: 'Thinking…' }; this.messages.push(reply);
     fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.auth.token}` }, body: JSON.stringify({ message: text }) })
       .then(async response => {
-        if (!response.ok || !response.body) throw new Error('Hermes request failed');
+        if (response.status === 401) {
+          this.auth.logout(); reply.stage = 'Session expired'; reply.text = 'Your session has expired. Redirecting to sign in…'; this.busy = false;
+          setTimeout(() => this.router.navigate(['/login']), 1200); return;
+        }
+        if (!response.ok || !response.body) throw new Error(`Chat request failed (${response.status}).`);
         const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = '';
         while (true) {
           const { value, done } = await reader.read(); if (done) break;
@@ -54,6 +59,8 @@ export class ChatComponent {
           }
         }
         this.busy = false;
-      }).catch(() => { reply.stage = 'Error'; reply.text = 'Hermes request failed'; this.busy = false; });
+      }).catch(() => { reply.stage = 'Error'; reply.text = 'Could not connect to the chat service. Check your connection and try again.'; this.busy = false; });
   }
+
+  goToLogin() { this.router.navigate(['/login']); }
 }
