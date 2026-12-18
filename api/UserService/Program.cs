@@ -59,6 +59,17 @@ builder.Services.AddHttpClient<HermesClient>();
 builder.Configuration["Hermes:Endpoint"] = "https://mock.hermees.ai/v1";
 builder.Configuration["Hermes:ApiKey"] = "<YOUR_KEY>";
 
+// Overrides saved from the Settings page
+var hermesFile = System.IO.Path.Combine(builder.Environment.ContentRootPath, "hermes-settings.json");
+if (System.IO.File.Exists(hermesFile))
+{
+    var saved = System.Text.Json.JsonSerializer.Deserialize<HermesSettingsDto>(
+        System.IO.File.ReadAllText(hermesFile),
+        new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+    if (!string.IsNullOrWhiteSpace(saved?.Endpoint)) builder.Configuration["Hermes:Endpoint"] = saved.Endpoint;
+    if (!string.IsNullOrWhiteSpace(saved?.ApiKey)) builder.Configuration["Hermes:ApiKey"] = saved.ApiKey;
+}
+
 var app = builder.Build();
 
 // TEMP DIAGNOSTIC

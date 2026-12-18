@@ -18,11 +18,20 @@ public class HermesClient
     public static bool ValidateRefreshToken(string userId, string token) => Tokens.TryGetValue(userId,out var t)&&t==token;
     public async Task<string> SendChatAsync(string message, string userId)
     {
-        var url = _cfg["Hermes:Endpoint"] + "/chat";
-        var payload = new { Message = message, UserId = userId };
-        var resp = await _http.PostAsJsonAsync(url, payload);
+        var url = (_cfg["Hermes:Endpoint"] ?? string.Empty).TrimEnd('/') + "/chat/completions";
+        var payload = new
+        {
+            model = _cfg["Hermes:Model"] ?? "hermes-agent",
+            messages = new[] { new { role = "user", content = message } }
+        };
+        using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
+        var key = _cfg["Hermes:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(key))
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        var resp = await _http.SendAsync(req);
         resp.EnsureSuccessStatusCode();
-        return (await resp.Content.ReadFromJsonAsync<string>())!;
+        using var doc = await System.Text.Json.JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync());
+        return doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
     }
     public async Task CreateScheduleAsync(ScheduleDto dto, string userId)
     {

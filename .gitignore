@@ -37,6 +37,9 @@ benchmarkdotnet-artifacts/
 *.dll
 *.pdb
 
+# Hermes settings (contains API key)
+hermes-settings.json
+
 # OS files
 Thumbs.db
 Desktop.ini
