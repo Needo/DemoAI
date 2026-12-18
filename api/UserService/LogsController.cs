@@ -6,18 +6,20 @@ using Microsoft.AspNetCore.Mvc;
 [Route("api/logs")]
 public class LogsController : ControllerBase
 {
-    private static readonly string[] LogFiles = { "diag-req.txt", "diag-auth.txt", "diag-jwt.txt" };
+    private static readonly (string Name, string Key)[] LogFiles = { ("diag-req.txt", "Request"), ("diag-auth.txt", "Authentication"), ("diag-jwt.txt", "Jwt") };
+    private readonly IConfiguration _configuration;
     private readonly IWebHostEnvironment _env;
-    public LogsController(IWebHostEnvironment env) => _env = env;
+    public LogsController(IWebHostEnvironment env, IConfiguration configuration) { _env = env; _configuration = configuration; }
 
     [HttpGet]
-    public IActionResult List() => Ok(LogFiles.Select(f => new { name = f }));
+    public IActionResult List() => Ok(LogFiles.Select(f => new { name = f.Name }));
 
     [HttpGet("{name}/stream")]
     public async Task Stream(string name, CancellationToken cancellationToken)
     {
-        if (!LogFiles.Contains(name, StringComparer.OrdinalIgnoreCase)) { Response.StatusCode = 404; return; }
-        var path = Path.GetFullPath(Path.Combine(_env.ContentRootPath, "..", "..", name));
+        var entry = LogFiles.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (entry == default) { Response.StatusCode = 404; return; }
+        var path = Path.GetFullPath(Path.Combine(_env.ContentRootPath, _configuration[$"LogFiles:{entry.Key}"] ?? $"logs/{entry.Key}.txt"));
         Response.Headers.ContentType = "text/event-stream";
         Response.Headers.CacheControl = "no-cache";
         Response.Headers["X-Accel-Buffering"] = "no";

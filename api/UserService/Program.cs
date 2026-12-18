@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
+string LogPath(string key) => System.IO.Path.GetFullPath(System.IO.Path.Combine(builder.Environment.ContentRootPath, builder.Configuration[$"LogFiles:{key}"] ?? $"logs/{key}.txt"));
 
 // DbContext + Identity
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
@@ -29,13 +30,13 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         {
             OnAuthenticationFailed = ctx =>
             {
-                System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-jwt.txt",
+                System.IO.File.AppendAllText(LogPath("Jwt"),
                     $"[JWT-AUTH-FAILED] {ctx.Exception?.GetType().FullName}: {ctx.Exception?.Message}\n");
                 return System.Threading.Tasks.Task.CompletedTask;
             },
             OnTokenValidated = ctx =>
             {
-                System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-jwt.txt", "[JWT-TOKEN-VALIDATED]\n");
+                System.IO.File.AppendAllText(LogPath("Jwt"), "[JWT-TOKEN-VALIDATED]\n");
                 return System.Threading.Tasks.Task.CompletedTask;
             }
         };
@@ -78,7 +79,7 @@ app.Use(async (ctx, next) =>
     var hadAuthHeader = ctx.Request.Headers.ContainsKey("Authorization");
     var authHeaderVal = ctx.Request.Headers["Authorization"].ToString();
     await next();
-    System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-req.txt",
+    System.IO.File.AppendAllText(LogPath("Request"),
         $"{ctx.Request.Method} {ctx.Request.Path} => {ctx.Response.StatusCode} | hadAuthHeader={hadAuthHeader} headerVal='{authHeaderVal.Substring(0, System.Math.Min(20, authHeaderVal.Length))}' | authn={ctx.User?.Identity?.IsAuthenticated} | authScheme={ctx.User?.Identity?.AuthenticationType}\n");
 });
 
@@ -92,7 +93,7 @@ app.UseAuthentication();
 // TEMP DIAGNOSTIC: state right after the authentication middleware
 app.Use(async (ctx, next) =>
 {
-    System.IO.File.AppendAllText(@"D:\Development\DemoAI\diag-auth.txt",
+    System.IO.File.AppendAllText(LogPath("Authentication"),
         $"AFTER-AUTH {ctx.Request.Path} => authn={ctx.User?.Identity?.IsAuthenticated} type='{ctx.User?.Identity?.AuthenticationType}'\n");
     await next();
 });
