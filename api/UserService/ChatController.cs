@@ -16,6 +16,23 @@ public class ChatController : ControllerBase
         var reply = await _hermes.SendChatAsync(dto.Message, userId);
         return Ok(new { Reply = reply });
     }
+
+    [HttpPost("stream")]
+    public async Task Stream([FromBody] ChatDto dto, CancellationToken cancellationToken)
+    {
+        Response.Headers.ContentType = "text/event-stream";
+        Response.Headers.CacheControl = "no-cache";
+        var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown";
+        await Response.WriteAsync("event: stage\ndata: thinking\n\n", cancellationToken);
+        await Response.Body.FlushAsync(cancellationToken);
+        await _hermes.StreamChatAsync(dto.Message, userId, async delta =>
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(delta);
+            await Response.WriteAsync($"event: delta\ndata: {json}\n\n", cancellationToken);
+            await Response.Body.FlushAsync(cancellationToken);
+        }, cancellationToken);
+        await Response.WriteAsync("event: stage\ndata: complete\n\n", cancellationToken);
+    }
 }
 
 public record ChatDto(string Message);

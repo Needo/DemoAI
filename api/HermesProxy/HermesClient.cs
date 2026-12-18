@@ -33,6 +33,25 @@ public class HermesClient
         using var doc = await System.Text.Json.JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync());
         return doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
     }
+    public async Task StreamChatAsync(string message, string userId, Func<string, Task> onDelta, CancellationToken cancellationToken)
+    {
+        var url = (_cfg["Hermes:Endpoint"] ?? string.Empty).TrimEnd('/') + "/chat/completions";
+        var payload = new { model = _cfg["Hermes:Model"] ?? "hermes-agent", messages = new[] { new { role = "user", content = message } }, stream = true };
+        using var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
+        var key = _cfg["Hermes:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(key)) req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        resp.EnsureSuccessStatusCode();
+        using var reader = new StreamReader(await resp.Content.ReadAsStreamAsync(cancellationToken));
+        while (await reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
+            var data = line[6..]; if (data == "[DONE]") break;
+            using var doc = System.Text.Json.JsonDocument.Parse(data);
+            if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0 && choices[0].TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var content) && content.ValueKind == System.Text.Json.JsonValueKind.String)
+                await onDelta(content.GetString()!);
+        }
+    }
     public async Task CreateScheduleAsync(ScheduleDto dto, string userId)
     {
         var url = _cfg["Hermes:Endpoint"] + "/schedules";
