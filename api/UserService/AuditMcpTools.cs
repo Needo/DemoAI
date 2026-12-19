@@ -35,7 +35,7 @@ public sealed class AuditMcpTools
         [Description("Time window preset: last24h, today, week, month, 2months, year, all. Ignored if from/to are given.")] string? range = null,
         [Description("Explicit start date, yyyy-MM-dd (UTC). Overrides 'range'.")] string? from = null,
         [Description("Explicit end date, yyyy-MM-dd (UTC), inclusive of that whole day. Overrides 'range'.")] string? to = null,
-        [Description("Entity filter: auth, users, chat, settings, schedules. Leave empty for all.")] string? category = null,
+        [Description("Entity filter: auth, users, chat, settings. Leave empty for all.")] string? category = null,
         [Description("Filter by user name or id.")] string? actor = null,
         [Description("Free-text match on action, details, target and correlation id. For example 'login'.")] string? q = null,
         [Description("Maximum rows to return (default 200, max 1000).")] int take = DefaultTake)

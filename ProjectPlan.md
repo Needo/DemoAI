@@ -44,7 +44,7 @@ DemoAI/
 | **1 – Scaffold API** | Solution, projects, DbContext, Program.cs | `UserService`, `Program.cs`, `appsettings.json` | ✅ Done |
 | **2 – Hermes Proxy** | `HermesClient`, OpenAI-compatible contract | `HermesProxy.csproj`, `HermesClient.cs` | ✅ Done |
 | **3 – Endpoints** | Chat, schedules, settings controllers | `ChatController`, `SchedulesController`, `SettingsController` | ✅ Done |
-| **4 – Unit Tests** | Verify CRUD and proxy behaviour | `api/Tests` — 44 tests, all passing | ✅ Done |
+| **4 – Unit Tests** | Verify CRUD and proxy behaviour | `api/Tests` — 48 tests, all passing | ✅ Done |
 | **5 – Angular Client** | Login, user CRUD, settings, chat, logs | Components, services, routing | ✅ Done |
 | **6 – Logging & Instrumentation** | Correlated structured logging + live viewer | Serilog, `CorrelationIdMiddleware`, `LogsController`, Logs page | ✅ Done |
 | **7 – Docker & CI** | Containerize API, GitHub Actions | `Dockerfile`, `.github/workflows/ci.yml` | ⬜ Not started |
@@ -87,14 +87,15 @@ The audit trail is reachable by the agent as well as by a human, through the sam
 - **Enabling it.** Set `ServiceKey:Key`, either in `hermes-settings.json` (gitignored) or the `SERVICE_KEY` environment variable. Left blank, the scheme reports "not configured" and `/mcp` stays closed — the feature is off by default. Put the same key in Hermes' MCP client configuration pointing at `https://<host>/mcp`.
 
 ## Known Gaps
-- **`GET /api/users` and `GET /api/users/{id}` have no `[Authorize]`.** The user list is readable anonymously. A test asserting otherwise surfaced this; it should be locked down before anything real lives in this database.
+- **Account endpoints are now token-only.** Reading, editing and deleting accounts require a token; only registration and login remain anonymous, since they are how a session starts. The Angular client already sent a token on every request and guarded the Users route, so no UI flow changed.
 - **Secrets are not protected.** The `sa` connection string sits in `appsettings.json` and the Hermes API key is stored unencrypted in `hermes-settings.json`. Use environment variables or a secret store before deploying anywhere real.
 - **The refresh-token path is dead code.** `POST /api/users/token-login` and `HermesClient.StoreRefreshToken` exist, but nothing calls them — no JWT refresh flow is wired up. Tokens expire after one hour and the client redirects to login.
 - **Schema drift.** Tables are created by `db/01_identity_schema.sql`, not EF migrations, so the two can diverge silently.
 - **No registration screen beyond the login toggle**, and no tests for the Angular client.
 
 ## Testing Notes
-`dotnet test api/Tests` runs 44 tests using `WebApplicationFactory<Program>` with an EF InMemory store and a stubbed `HttpClient`, so Hermes is never contacted. The Hermes agent runs on a separate machine and is not reachable from a development box — verify changes with `dotnet build`, `dotnet test` and `ng build`, and test the Hermes paths manually against that host.
+`dotnet test api/Tests` runs 48 tests using `WebApplicationFactory<Program>` with an EF InMemory store and a stubbed `HttpClient`, so Hermes is never contacted. The Hermes agent runs on a separate machine and is not reachable from a development box — verify changes with `dotnet build`, `dotnet test` and `ng build`, and test the Hermes paths manually against that host.
+
 
 The API targets **net11.0** (upgraded from net8 in this branch). The MCP server package requires net10 or newer, and mixing an out-of-band `System.Text.Json` with the runtime's built-in one breaks Kestrel at request time — keep first-party packages aligned with the target framework rather than pinning them lower.
 

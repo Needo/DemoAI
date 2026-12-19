@@ -7,6 +7,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
 using Xunit;
 
 /// <summary>
@@ -175,15 +176,51 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
     public async Task ServiceKey_DoesNotAuthenticateAgainstTheUserApi()
     {
         // The service key is only ever evaluated by the McpService policy, so it must not
-        // produce an authenticated principal on the normal API. Note this asserts the
-        // absence of a *principal*, not a 401: GET /api/users currently has no [Authorize]
-        // and answers anonymously either way - see the security gap noted in ProjectPlan.
+        // produce an authenticated principal on the normal API. /api/audit is [Authorize],
+        // and presenting the machine key there has to fail exactly like no credential at all.
         var resp = await _client.SendAsync(new HttpRequestMessage(HttpMethod.Get, "/api/audit?take=1")
         {
             Headers = { { "X-Service-Key", TestServiceKey.Value } }
         });
-        // /api/audit IS [Authorize] and the service key must not satisfy it.
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+    }
+
+    // ---------- the account store is not public ----------
+
+    [Theory]
+    [InlineData("/api/users")]                                        // list
+    [InlineData("/api/users/some-id")]                                // read one
+    public async Task AccountStore_RequiresAToken(string path)
+    {
+        var resp = await _client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task AnonymousCaller_CannotDeleteAnAccount()
+    {
+        // The most damaging case: previously any anonymous request could remove an account.
+        var victim = "victim" + Guid.NewGuid().ToString("N")[..8];
+        await _client.PostAsJsonAsync("/api/users",
+            new { Username = victim, Email = $"{victim}@e.com", Password = "Pass123!" });
+        var id = await FindUserIdAsync(victim);
+
+        var anon = _factory.CreateClient();   // fresh client, no token
+        var resp = await anon.DeleteAsync($"/api/users/{id}");
+        Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+
+        // And the account is genuinely still there.
+        Assert.NotNull(await FindUserIdAsync(victim));
+    }
+
+    private async Task<string?> FindUserIdAsync(string username)
+    {
+        var db = _factory.Services.GetRequiredService<ApplicationDbContext>();
+        var user = await db.Users.AsNoTracking()
+            .Where(u => u.NormalizedUserName == username.ToUpperInvariant())
+            .Select(u => u.Id)
+            .FirstOrDefaultAsync();
+        return user;
     }
 
     [Fact]

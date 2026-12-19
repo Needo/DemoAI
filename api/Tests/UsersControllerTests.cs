@@ -48,6 +48,16 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
         var userId = await FindUserIdAsync("cruduser");
         Assert.False(string.IsNullOrEmpty(userId));
 
+        // Read/Update/Delete are [Authorize]: authenticate first, which is what the Users
+        // page does through the interceptor. Create stays anonymous by design - it is how an
+        // account comes into existence.
+        var authRes = await _client.PostAsJsonAsync("/api/users/login",
+            new { Username = "cruduser", Password = "Pass123!" });
+        Assert.True(authRes.IsSuccessStatusCode, $"login failed: {authRes.StatusCode}");
+        var authBody = await authRes.Content.ReadFromJsonAsync<JsonElement>(CaseInsensitive);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", authBody.GetProperty("token").GetString());
+
         // Read
         var getRes = await _client.GetAsync($"/api/users/{userId}");
         getRes.EnsureSuccessStatusCode();
@@ -120,12 +130,28 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
     }
 
     [Fact]
+    public async Task List_WithoutToken_ReturnsUnauthorized()
+    {
+        // The account store is not public: an unauthenticated caller must not be able to
+        // enumerate usernames and ids, which is the first step of a targeted attack.
+        var res = await _client.GetAsync("/api/users");
+        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+    }
+
+    [Fact]
     public async Task List_ReturnsCreatedUsers()
     {
         await _client.PostAsJsonAsync("/api/users",
             new { Username = "listuser1", Email = "l1@e.com", Password = "Pass123!" });
         await _client.PostAsJsonAsync("/api/users",
             new { Username = "listuser2", Email = "l2@e.com", Password = "Pass123!" });
+
+        var loginRes = await _client.PostAsJsonAsync("/api/users/login",
+            new { Username = "listuser1", Password = "Pass123!" });
+        loginRes.EnsureSuccessStatusCode();
+        var login = await loginRes.Content.ReadFromJsonAsync<JsonElement>(CaseInsensitive);
+        _client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", login.GetProperty("token").GetString());
 
         var res = await _client.GetAsync("/api/users");
         res.EnsureSuccessStatusCode();

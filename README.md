@@ -108,7 +108,7 @@ Verbosity is configuration-driven — `Serilog:MinimumLevel` in `appsettings.jso
 dotnet test api/Tests
 ```
 
-44 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
+48 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
 
 ## Security notes
 
@@ -117,7 +117,7 @@ This is a development setup, not a deployment recipe:
 - The SQL `sa` credentials and the JWT signing key are committed in `appsettings.json`. Move them to environment variables (`JWT_KEY` overrides the key) or a secret store before deploying.
 - `hermes-settings.json` stores the Hermes API key unencrypted on disk.
 - Tokens expire after one hour with no refresh flow; the UI redirects to login when that happens.
-- `GET /api/users` and `GET /api/users/{id}` are not yet protected by `[Authorize]`, so the user list is readable anonymously. Lock this down before putting real accounts in the database.
+- Reading, editing and deleting accounts require a token. Only `POST /api/users` (register) and `POST /api/users/login` are anonymous, because they are how a session starts.
 
 ## Project layout
 

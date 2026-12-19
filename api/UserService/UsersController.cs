@@ -38,6 +38,7 @@ public class UsersController : ControllerBase
         return Ok();
     }
 
+    [Authorize]
     [HttpGet] // List
     public async Task<IActionResult> List([FromQuery] int take = 50)
     {
@@ -45,6 +46,7 @@ public class UsersController : ControllerBase
         return Ok(users.Select(u => new { u.Id, u.UserName, u.Email }));
     }
 
+    [Authorize]
     [HttpGet("{id}")] // Read
     public async Task<IActionResult> Get(string id)
     {
@@ -53,6 +55,11 @@ public class UsersController : ControllerBase
         return Ok(new { user.Id, user.UserName, user.Email });
     }
 
+    // Registration and login are the only intentionally anonymous endpoints: they are how a
+    // session starts. Everything that reads or mutates the account store requires a token.
+    // The Angular client already sends one on every request and guards the Users route, so
+    // this closes the server side without changing any UI flow.
+    [Authorize]
     [HttpPut("{id}")] // Update
     public async Task<IActionResult> Edit(string id, [FromBody] EditDto dto)
     {
@@ -79,6 +86,7 @@ public class UsersController : ControllerBase
         return Ok();
     }
 
+    [Authorize]
     [HttpDelete("{id}")] // Delete
     public async Task<IActionResult> Delete(string id)
     {
