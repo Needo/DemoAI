@@ -40,7 +40,10 @@ export class ChatComponent {
     this.input = '';
     this.busy = true;
     const reply: Msg = { me: false, text: '', stage: 'Thinking…' }; this.messages.push(reply);
-    fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${this.auth.token}` }, body: JSON.stringify({ message: text }) })
+    // Correlation id lets the user paste this request's id into the Logs page filter.
+    const correlationId = crypto.randomUUID ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
+                                            : Math.random().toString(36).slice(2, 14);
+    fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Correlation-Id': correlationId, Authorization: `Bearer ${this.auth.token}` }, body: JSON.stringify({ message: text }) })
       .then(async response => {
         if (response.status === 401) {
           this.auth.logout(); reply.stage = 'Session expired'; reply.text = 'Your session has expired. Redirecting to sign in…'; this.busy = false;
@@ -56,6 +59,12 @@ export class ChatComponent {
             if (type === 'stage' && data === 'thinking') reply.stage = 'Thinking…';
             if (type === 'stage' && data === 'complete') reply.stage = 'Done';
             if (type === 'delta' && data) { reply.stage = 'Responding'; reply.text += JSON.parse(data); }
+            // The API reports Hermes failures inside the stream, since headers are already sent.
+            if (type === 'error' && data) {
+              reply.stage = 'Error';
+              const detail = JSON.parse(data) as string;
+              reply.text = reply.text || `The AI service failed: ${detail}\n(Correlation id ${correlationId} — paste it into the Logs page filter.)`;
+            }
           }
         }
         this.busy = false;

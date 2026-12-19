@@ -4,8 +4,33 @@ using Microsoft.IdentityModel.Tokens;
 using Microsoft.EntityFrameworkCore;
 using System.Text;
 using System.Text.Json;
+using Serilog;
+using Serilog.Events;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ---------------------------------------------------------------------------
+// Logging. One correlated stream instead of the previous three uncoordinated
+// diag-*.txt files: every request gets a CorrelationId, and auth failures,
+// EF queries and Hermes calls all land in the same rolling file tagged with it.
+// Levels are driven from appsettings.json (Serilog:MinimumLevel) so they can be
+// changed without recompiling. Console + file share the same formatter config.
+// ---------------------------------------------------------------------------
+Log.Logger = new LoggerConfiguration()
+    .ReadFrom.Configuration(builder.Configuration)
+    .Enrich.FromLogContext()
+    .WriteTo.Console()
+    .WriteTo.File(
+        Path.Combine(builder.Environment.ContentRootPath, "logs", "demoai-.log"),
+        rollingInterval: RollingInterval.Day,
+        fileSizeLimitBytes: 10_000_000,
+        rollOnFileSizeLimit: true,
+        retainedFileCountLimit: 31,
+        shared: true,                       // lets the Logs page tail while the app writes
+        outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}")
+    .CreateLogger();
+
+builder.Host.UseSerilog();
 
 // Single source of truth for the JWT signing/validation key. Both the token issuer
 // (UsersController) and the bearer handler must agree on this exact value, so it is
@@ -35,6 +60,33 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuer = false,
             ValidateAudience = false,
             ClockSkew = TimeSpan.Zero
+        };
+        // Replaces diag-jwt.txt. A token that fails validation is one of the most
+        // common production complaints and previously produced no usable trace.
+        opts.Events = new JwtBearerEvents
+        {
+            OnAuthenticationFailed = ctx =>
+            {
+                var logger = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("Auth.JwtBearer");
+                var rawToken = ctx.Request.Headers.Authorization.ToString();
+                logger.LogWarning(
+                    "JWT validation failed: {ErrorType}: {ErrorMessage}. HasAuthHeader={HasAuthHeader}",
+                    ctx.Exception?.GetType().FullName, ctx.Exception?.Message,
+                    !string.IsNullOrWhiteSpace(rawToken));
+                return Task.CompletedTask;
+            },
+            OnTokenValidated = ctx =>
+            {
+                var logger = ctx.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>()
+                    .CreateLogger("Auth.JwtBearer");
+                var principal = ctx.Principal;
+                logger.LogDebug(
+                    "JWT validated for user {UserId} ({UserName})",
+                    principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value,
+                    principal?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value);
+                return Task.CompletedTask;
+            }
         };
     });
 
@@ -76,13 +128,27 @@ if (File.Exists(hermesFile))
     catch (Exception ex)
     {
         // A corrupt settings file must not stop the API from starting.
-        Console.WriteLine($"Ignoring unreadable hermes-settings.json: {ex.Message}");
+        Log.Warning(ex, "Ignoring unreadable hermes-settings.json at {Path}", hermesFile);
     }
 }
 
 builder.Services.AddHttpClient<HermesClient>();
 
 var app = builder.Build();
+
+// Correlation id first, so every downstream log event (including Serilog's own
+// request-logging middleware) carries it.
+app.UseMiddleware<CorrelationIdMiddleware>();
+
+// One line per request: method, path, status, elapsed. Replaces diag-req.txt.
+app.UseSerilogRequestLogging(options =>
+{
+    options.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0} ms";
+    // 4xx is expected behaviour (expired token, bad login), not a server fault.
+    // Keep those at Information so the log stays readable; only 5xx gets bumped.
+    options.GetLevel = (httpContext, elapsed, ex) =>
+        ex != null || httpContext.Response.StatusCode >= 500 ? LogEventLevel.Error : LogEventLevel.Information;
+});
 
 if (app.Environment.IsDevelopment()) app.UseDeveloperExceptionPage();
 
@@ -94,7 +160,20 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
 
-app.Run();
+try
+{
+    Log.Information("Starting DemoAI API ({Environment})", builder.Environment.EnvironmentName);
+    app.Run();
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "DemoAI API terminated unexpectedly");
+}
+finally
+{
+    // Flushes the file sink so the last entries are not lost on shutdown.
+    Log.CloseAndFlush();
+}
 
 // Exposes the generated Program class to other assemblies (e.g. WebApplicationFactory<Program> in tests).
 public partial class Program { }
