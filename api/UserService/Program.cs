@@ -141,6 +141,11 @@ if (File.Exists(hermesFile))
 
 builder.Services.AddHttpClient<HermesClient>();
 
+// Audit trail. IHttpContextAccessor lets AuditService stamp each row with the acting user,
+// the correlation id and the caller's address without every controller having to pass them.
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<AuditService>();
+
 var app = builder.Build();
 
 // Correlation id first, so every downstream log event (including Serilog's own

@@ -28,6 +28,15 @@ export class AuthService {
   }
 
   logout(): void {
+    // Tell the server before discarding the token, so the session end lands in the audit
+    // trail. Fire-and-forget: signing out must not stall or fail if that call errors, and
+    // the local token is removed either way. An expired-token redirect deliberately skips
+    // this - see markExpired().
+    const token = this.token;
+    if (token) {
+      try { this.http.post('/api/users/logout', {}).subscribe({ error: () => {} }); }
+      catch { /* a broken logout ping must not block signing out */ }
+    }
     localStorage.removeItem(this.key);
   }
 
@@ -39,7 +48,10 @@ export class AuthService {
    */
   markExpired(): void {
     localStorage.setItem(this.expiredKey, '1');
-    this.logout();
+    // Drop the token directly rather than calling logout(): the server would reject an
+    // audit ping carrying an expired token, and an expiry is not a user-initiated sign-out,
+    // so it should not appear in the trail as one.
+    localStorage.removeItem(this.key);
   }
 
   consumeExpiredFlag(): boolean {

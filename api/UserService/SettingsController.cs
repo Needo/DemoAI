@@ -8,7 +8,13 @@ public class SettingsController : ControllerBase
 {
     private readonly IConfiguration _cfg;
     private readonly IWebHostEnvironment _env;
-    public SettingsController(IConfiguration cfg, IWebHostEnvironment env) { _cfg = cfg; _env = env; }
+    private readonly AuditService _audit;
+    public SettingsController(IConfiguration cfg, IWebHostEnvironment env, AuditService audit)
+    {
+        _cfg = cfg;
+        _env = env;
+        _audit = audit;
+    }
 
     [HttpGet]
     public IActionResult Get()
@@ -22,7 +28,7 @@ public class SettingsController : ControllerBase
     }
 
     [HttpPut]
-    public IActionResult Put([FromBody] HermesSettingsDto dto)
+    public async Task<IActionResult> Put([FromBody] HermesSettingsDto dto)
     {
         if (!string.IsNullOrWhiteSpace(dto.Endpoint)) _cfg["Hermes:Endpoint"] = dto.Endpoint.Trim();
         if (!string.IsNullOrWhiteSpace(dto.ApiKey)) _cfg["Hermes:ApiKey"] = dto.ApiKey.Trim();
@@ -31,6 +37,11 @@ public class SettingsController : ControllerBase
         var file = System.IO.Path.Combine(_env.ContentRootPath, "hermes-settings.json");
         System.IO.File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(
             new HermesSettingsDto(_cfg["Hermes:Endpoint"], _cfg["Hermes:ApiKey"])));
+
+        // The endpoint is recorded because redirecting the agent URL is a meaningful change
+        // to where user prompts are sent. The key itself is never written to the audit trail.
+        await _audit.WriteAsync("settings", "update-hermes",
+            details: $"Endpoint -> {_cfg["Hermes:Endpoint"]}; API key {(string.IsNullOrWhiteSpace(dto.ApiKey) ? "unchanged" : "updated")}");
         return Ok();
     }
 }

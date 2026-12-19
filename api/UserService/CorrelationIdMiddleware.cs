@@ -27,6 +27,11 @@ public class CorrelationIdMiddleware
         // Echo it back so clients can quote the id when reporting a problem.
         context.Response.Headers[HeaderName] = correlationId;
 
+        // Also stash it on HttpContext.Items: the audit trail records it per row so an
+        // audit entry links directly to that request's lines on the Logs page. Reading it
+        // from Items is more reliable than re-parsing the Serilog LogContext.
+        context.Items["CorrelationId"] = correlationId;
+
         using (Serilog.Context.LogContext.PushProperty("CorrelationId", correlationId))
         {
             await _next(context);

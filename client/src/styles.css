@@ -97,6 +97,13 @@ tbody tr:hover td { background: #fafbff; }
 td input { padding: 6px 10px; }
 td.actions { text-align: right; white-space: nowrap; }
 
+/* Audit trail: rows are read across many columns, and the Details column carries
+   unbounded text that must wrap rather than stretch the table sideways. */
+.audit-table { font-size: 13px; }
+.audit-table th, .audit-table td { padding: 8px 10px; vertical-align: top; }
+.audit-table td:last-child { min-width: 240px; overflow-wrap: anywhere; }
+.audit-table code { font: 12px/1.4 Consolas, monospace; color: var(--muted); }
+
 /* Messages */
 .error { color: var(--danger); background: #fef2f2; border: 1px solid #fecaca; padding: 9px 12px; border-radius: 10px; margin: 12px 0 0; }
 .info { color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; padding: 9px 12px; border-radius: 10px; margin: 12px 0 0; }
