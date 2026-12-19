@@ -1,8 +1,10 @@
-import { Component } from '@angular/core';
+import { Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { AuthService } from './auth.service';
+
+const MaxUsernameLength = 20;
 
 @Component({
   selector: 'app-login',
@@ -11,7 +13,8 @@ import { AuthService } from './auth.service';
   template: `
     <div class="card auth stack">
     <h2>{{ registering ? 'Create account' : 'Welcome back' }}</h2>
-    <input placeholder="Username" [(ngModel)]="username" name="username">
+    @if (sessionExpired) { <div class="info">Your session expired. Please sign in again.</div> }
+    <input placeholder="Username" [(ngModel)]="username" name="username" maxlength="20">
     @if (registering) {
       <input placeholder="Email" [(ngModel)]="email" name="email">
     }
@@ -25,18 +28,27 @@ import { AuthService } from './auth.service';
     </div>
   `
 })
-export class LoginComponent {
+export class LoginComponent implements OnInit {
   username = '';
   email = '';
   password = '';
   registering = false;
   error = '';
+  sessionExpired = false;
 
   constructor(private auth: AuthService, private http: HttpClient, private router: Router) {}
+
+  ngOnInit() {
+    // Set when a request was rejected with an expired token while a page was open.
+    this.sessionExpired = this.auth.consumeExpiredFlag();
+  }
 
   submit() {
     this.error = '';
     if (this.registering) {
+      if (this.username.length > MaxUsernameLength) {
+        this.error = `Username must be ${MaxUsernameLength} characters or fewer`; return;
+      }
       this.http.post('/api/users', { username: this.username, email: this.email, password: this.password })
         .subscribe({
           next: () => this.doLogin(),
@@ -55,6 +67,11 @@ export class LoginComponent {
   }
 
   private describe(e: any, fallback: string): string {
-    return Array.isArray(e?.error) ? e.error.map((x: any) => x.description).join(' ') : fallback;
+    if (Array.isArray(e?.error)) return e.error.map((x: any) => x.description).join(' ');
+    if (e?.error?.errors) {
+      const msgs = Object.values(e.error.errors).flat() as string[];
+      if (msgs.length) return msgs.join(' ');
+    }
+    return fallback;
   }
 }

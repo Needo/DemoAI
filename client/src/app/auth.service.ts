@@ -5,6 +5,7 @@ import { tap } from 'rxjs';
 @Injectable({ providedIn: 'root' })
 export class AuthService {
   private readonly key = 'token';
+  private readonly expiredKey = 'sessionExpired';
 
   constructor(private http: HttpClient) {}
 
@@ -19,10 +20,31 @@ export class AuthService {
   login(username: string, password: string) {
     return this.http
       .post<{ token: string }>('/api/users/login', { username, password })
-      .pipe(tap(r => localStorage.setItem(this.key, r.token)));
+      .pipe(tap(r => {
+        localStorage.setItem(this.key, r.token);
+        // A fresh token means the previous session is no longer the reason to warn.
+        localStorage.removeItem(this.expiredKey);
+      }));
   }
 
   logout(): void {
     localStorage.removeItem(this.key);
+  }
+
+  /**
+   * Records that a request was rejected because the token expired rather than because
+   * the user signed out. The flag survives the redirect so the login page can explain
+   * what happened - a silent bounce to /login is otherwise indistinguishable from a
+   * wrong password. It is not a security boundary, only a message.
+   */
+  markExpired(): void {
+    localStorage.setItem(this.expiredKey, '1');
+    this.logout();
+  }
+
+  consumeExpiredFlag(): boolean {
+    const wasExpired = localStorage.getItem(this.expiredKey) === '1';
+    if (wasExpired) localStorage.removeItem(this.expiredKey);
+    return wasExpired;
   }
 }

@@ -17,8 +17,11 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
 
   return next(enriched).pipe(
     catchError(err => {
+      // A 401 on any authenticated call means the token is no longer accepted - typically
+      // it expired while a page sat open. Clear it and send the user to sign in, leaving
+      // a flag so the login page can say why rather than appearing out of nowhere.
       if (err.status === 401 && token) {
-        auth.logout();
+        auth.markExpired();
         router.navigate(['/login']);
       }
       return throwError(() => err);

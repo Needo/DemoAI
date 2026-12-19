@@ -23,7 +23,6 @@ public class UsersController : ControllerBase
         var res = await _userMgr.CreateAsync(user, dto.Password);
         return res.Succeeded ? Ok() : BadRequest(res.Errors);
     }
-
     [HttpGet] // List
     public async Task<IActionResult> List([FromQuery] int take = 50)
     {

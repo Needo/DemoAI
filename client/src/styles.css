@@ -99,6 +99,7 @@ td.actions { text-align: right; white-space: nowrap; }
 
 /* Messages */
 .error { color: var(--danger); background: #fef2f2; border: 1px solid #fecaca; padding: 9px 12px; border-radius: 10px; margin: 12px 0 0; }
+.info { color: #1e40af; background: #eff6ff; border: 1px solid #bfdbfe; padding: 9px 12px; border-radius: 10px; margin: 12px 0 0; }
 .ok { color: #15803d; font-weight: 600; margin-left: 8px; }
 
 /* Chat */

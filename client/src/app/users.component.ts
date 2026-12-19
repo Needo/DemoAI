@@ -4,6 +4,20 @@ import { HttpClient } from '@angular/common/http';
 
 interface User { id: string; userName: string; email: string; }
 
+const MaxUsernameLength = 20;
+
+/** Turns an ASP.NET problem/validation response into a readable one-line message. */
+function describeError(e: any, fallback: string): string {
+  const body = e?.error;
+  if (Array.isArray(body)) return body.map(x => x.description).join(' ');       // Identity errors
+  if (body?.errors) {                                                            // model validation (400)
+    const msgs = Object.values(body.errors).flat() as string[];
+    if (msgs.length) return msgs.join(' ');
+  }
+  if (typeof body?.title === 'string') return body.title;
+  return `${fallback} (HTTP ${e?.status ?? 'unknown'})`;
+}
+
 @Component({
   selector: 'app-users',
   standalone: true,
@@ -11,7 +25,7 @@ interface User { id: string; userName: string; email: string; }
   template: `
     <h2>Users</h2>
     <div class="card row">
-      <input placeholder="Username" [(ngModel)]="nu.username" name="nu">
+      <input placeholder="Username" [(ngModel)]="nu.username" name="nu" maxlength="20">
       <input placeholder="Email" [(ngModel)]="nu.email" name="ne">
       <input type="password" placeholder="Password" [(ngModel)]="nu.password" name="np">
       <button class="primary" (click)="create()">Add user</button>
@@ -24,7 +38,7 @@ interface User { id: string; userName: string; email: string; }
       @for (u of users; track u.id) {
         <tr>
           @if (editing?.id === u.id) {
-            <td><input [(ngModel)]="editing!.userName" name="eu"></td>
+            <td><input [(ngModel)]="editing!.userName" name="eu" maxlength="20"></td>
             <td><input [(ngModel)]="editing!.email" name="ee"></td>
             <td class="actions"><button class="sm primary" (click)="save()">Save</button><button class="sm" (click)="editing = null">Cancel</button></td>
           } @else {
@@ -57,19 +71,24 @@ export class UsersComponent implements OnInit {
 
   create() {
     this.error = '';
+    if (this.nu.username.length > MaxUsernameLength) {
+      this.error = `Username must be ${MaxUsernameLength} characters or fewer`; return;
+    }
     this.http.post('/api/users', this.nu).subscribe({
       next: () => { this.nu = { username: '', email: '', password: '' }; this.load(); },
-      error: e => this.error = Array.isArray(e?.error)
-        ? e.error.map((x: any) => x.description).join(' ') : 'Create failed'
+      error: e => this.error = describeError(e, 'Create failed')
     });
   }
 
   save() {
     if (!this.editing) return;
+    if (this.editing.userName.length > MaxUsernameLength) {
+      this.error = `Username must be ${MaxUsernameLength} characters or fewer`; return;
+    }
     const { id, userName, email } = this.editing;
     this.http.put(`/api/users/${id}`, { username: userName, email }).subscribe({
       next: () => { this.editing = null; this.load(); },
-      error: () => this.error = 'Update failed'
+      error: e => this.error = describeError(e, 'Update failed')
     });
   }
 

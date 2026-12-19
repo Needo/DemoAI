@@ -45,7 +45,14 @@ builder.Configuration["Jwt:Key"] = jwtKey;
 // DbContext + Identity
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
-builder.Services.AddIdentity<IdentityUser, IdentityRole>()
+builder.Services.AddIdentity<IdentityUser, IdentityRole>(opts =>
+{
+    // Second layer behind the DTO validation: Identity has no username maximum of its own,
+    // so without this an over-long name would reach SQL Server and fail as a truncation
+    // error (HTTP 500) rather than being rejected with a readable message.
+    opts.User.AllowedUserNameCharacters =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+})
     .AddEntityFrameworkStores<ApplicationDbContext>();
 
 // JWT Auth
@@ -154,6 +161,10 @@ if (app.Environment.IsDevelopment()) app.UseDeveloperExceptionPage();
 
 app.UseSwagger();
 app.UseSwaggerUI();
+
+// The launch profile opens https://localhost:56261/, which has no route and returned
+// HTTP 404 in the browser. Send the root to Swagger so the default URL is useful.
+app.MapGet("/", () => Results.Redirect("/swagger")).ExcludeFromDescription();
 
 app.UseHttpsRedirection();
 app.UseAuthentication();

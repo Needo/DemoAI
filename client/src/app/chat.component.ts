@@ -46,7 +46,9 @@ export class ChatComponent {
     fetch('/api/chat/stream', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Correlation-Id': correlationId, Authorization: `Bearer ${this.auth.token}` }, body: JSON.stringify({ message: text }) })
       .then(async response => {
         if (response.status === 401) {
-          this.auth.logout(); reply.stage = 'Session expired'; reply.text = 'Your session has expired. Redirecting to sign in…'; this.busy = false;
+          // Chat streams through fetch, so the interceptor cannot see this response;
+          // mark expiry here for the same reason the interceptor does.
+          this.auth.markExpired(); reply.stage = 'Session expired'; reply.text = 'Your session has expired. Redirecting to sign in…'; this.busy = false;
           setTimeout(() => this.router.navigate(['/login']), 1200); return;
         }
         if (!response.ok || !response.body) throw new Error(`Chat request failed (${response.status}).`);
