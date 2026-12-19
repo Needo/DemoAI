@@ -1,7 +1,7 @@
 # Demo AI Project Plan
 
 ## Overview
-This repository contains a full‑stack solution that exposes an **ASP.NET Core Web API** for user CRUD, authentication (JWT), and proxying to the Hermes AI agent. The front end is an Angular 17 SPA that consumes the API, provides login, user management, settings for Hermes connection, and a chat window.
+This repository contains a full-stack solution that exposes an **ASP.NET Core Web API** for user CRUD, JWT authentication, proxying to the Hermes AI agent (chat and schedules), and structured logging. The front end is an Angular 17 SPA providing login, user management, Hermes connection settings, a streaming chat window, and a live log viewer.
 
 ## Project Structure
 ```
@@ -9,52 +9,80 @@ DemoAI/
 ├─ DemoAIDemo.sln              # Solution file (UserService, HermesProxy, Tests)
 ├─ ProjectPlan.md
 ├─ .gitignore
-└─ api/
-    ├─ UserService/             # ASP.NET Core Web API (net8.0) — the main app
-    │   ├─ Program.cs           # Startup: Identity + JWT bearer auth + Swagger + Hermes typed client
-    │   ├─ ApplicationDbContext.cs   # IdentityDbContext<IdentityUser> (SQL Server / LocalDB)
-    │   ├─ UsersController.cs   # User CRUD + POST /api/users/login + POST /api/users/token-login
-    │   ├─ ChatController.cs    # POST /api/chat → HermesClient.SendChatAsync  [Authorize]
-    │   ├─ SchedulesController.cs  # POST /api/schedules → HermesClient.CreateScheduleAsync  [Authorize]
-    │   ├─ Dtos.cs              # RegisterDto, EditDto, LoginDto, TokenLoginDto
-    │   ├─ appsettings.json     # ConnectionStrings:Default (LocalDB), Jwt:Key
-    │   └─ Properties/launchSettings.json   # https://localhost:56261 / http://localhost:56262
-    ├─ HermesProxy/             # classlib (net8.0) — HTTP client for the Hermes AI agent
-    │   ├─ HermesClient.cs      # SendChatAsync, CreateScheduleAsync, in-memory refresh-token store
-    │   └─ HermesProxy.csproj
-    └─ Tests/                   # xUnit test project (net8.0)
-        ├─ Tests.csproj         # WebApplicationFactory + EF InMemory provider
-        └─ UsersControllerTests.cs
+├─ db/
+│   └─ 01_identity_schema.sql  # Creates the ASP.NET Identity tables in SQL Server
+├─ api/
+│   ├─ UserService/            # ASP.NET Core Web API (net8.0) — the main app
+│   │   ├─ Program.cs          # Serilog bootstrap, Identity, JWT auth, Swagger, Hermes client
+│   │   ├─ ApplicationDbContext.cs      # IdentityDbContext<IdentityUser> (SQL Server)
+│   │   ├─ UsersController.cs  # CRUD + login + token-login
+│   │   ├─ ChatController.cs   # POST /api/chat and POST /api/chat/stream  [Authorize]
+│   │   ├─ SchedulesController.cs
+│   │   ├─ SettingsController.cs        # GET/PUT the Hermes endpoint + key
+│   │   ├─ LogsController.cs   # List and tail the rolling log file as SSE  [Authorize]
+│   │   ├─ CorrelationIdMiddleware.cs   # X-Correlation-Id per request
+│   │   ├─ Dtos.cs             # RegisterDto, EditDto, LoginDto, TokenLoginDto, HermesSettingsDto
+│   │   ├─ appsettings.json    # Connection string, Jwt:Key, Hermes, Serilog levels
+│   │   ├─ appsettings.Development.json # Raises EF SQL and Hermes HTTP traffic to Information
+│   │   ├─ logs/               # Serilog rolling output (git-ignored)
+│   │   └─ Properties/launchSettings.json  # https://localhost:56261 / http://localhost:56262
+│   ├─ HermesProxy/            # classlib (net8.0) — HTTP client for the Hermes agent
+│   │   ├─ HermesClient.cs     # SendChatAsync, StreamChatAsync, CreateScheduleAsync
+│   │   └─ HermesProxy.csproj
+│   └─ Tests/                  # xUnit: WebApplicationFactory + EF InMemory + stubbed HttpClient
+│       ├─ Tests.csproj
+│       └─ UsersControllerTests.cs
+└─ client/                     # Angular 17 standalone SPA (see Phase 5)
+    ├─ src/app/                # login, users, chat, settings, logs components
+    ├─ src/app/auth.service.ts, auth.interceptor.ts   # JWT storage + per-request correlation id
+    └─ proxy.conf.json         # dev proxy to https://localhost:56261
 ```
-> `client/` holds the Angular 17 SPA (Phase 5). `db/01_identity_schema.sql` creates the Identity tables in the `DemoAI` SQL Server database.
 
-## Phase‑by‑Phase Plan
-| Phase | Goal | Deliverables | Next Action |
-|-------|------|--------------|-------------|
-| **1 – Scaffold API** | Create solution, projects, DbContext, Program.cs | `UserService` project, `Program.cs`, `appsettings.json` | ✅ Done
-| **2 – Hermes Proxy** | Implement `HermesClient`, in‑memory token store | `HermesProxy.csproj`, `HermesClient.cs` | ✅ Done
-| **3 – Endpoints** | Chat & schedule controllers that forward to Hermes | `ChatController.cs`, `SchedulesController.cs` | ✅ Done
-| **4 – Unit Tests** | Verify CRUD and proxy behavior | Test project (`api/Tests`) | To‑do
-| **5 – Angular Client** | Login, user CRUD, settings, chat UI | Components, services, routing | ✅ Written (`client/`) — run `npm install` then `ng serve`
-| **6 – Docker & CI** | Containerize API, set up GitHub Actions | `Dockerfile`, `.github/workflows/ci.yml` | Optional
-| **7 – Documentation** | README + usage instructions | `README.md` | Optional
+## Phase-by-Phase Plan
+| Phase | Goal | Deliverables | Status |
+|-------|------|--------------|--------|
+| **1 – Scaffold API** | Solution, projects, DbContext, Program.cs | `UserService`, `Program.cs`, `appsettings.json` | ✅ Done |
+| **2 – Hermes Proxy** | `HermesClient`, OpenAI-compatible contract | `HermesProxy.csproj`, `HermesClient.cs` | ✅ Done |
+| **3 – Endpoints** | Chat, schedules, settings controllers | `ChatController`, `SchedulesController`, `SettingsController` | ✅ Done |
+| **4 – Unit Tests** | Verify CRUD and proxy behaviour | `api/Tests` — 19 tests, all passing | ✅ Done |
+| **5 – Angular Client** | Login, user CRUD, settings, chat, logs | Components, services, routing | ✅ Done |
+| **6 – Logging & Instrumentation** | Correlated structured logging + live viewer | Serilog, `CorrelationIdMiddleware`, `LogsController`, Logs page | ✅ Done |
+| **7 – Docker & CI** | Containerize API, GitHub Actions | `Dockerfile`, `.github/workflows/ci.yml` | ⬜ Not started |
+| **8 – Documentation** | README + usage instructions | `README.md` | ⬜ In progress |
 
 ## How to Run Locally (API)
 ```bash
-cd D:\Development\DemoAI\api\UserService
-# Create tables first: run db/01_identity_schema.sql against the DemoAI database (SQL Server EMAAN-PC)
-# Run the API
+cd api/UserService
+# First run only: apply db/01_identity_schema.sql to the DemoAI database on SQL Server.
 dotnet run
 ```
-The Swagger UI is available at `https://localhost:56261/swagger` (ports come from `Properties/launchSettings.json`).
+- Swagger opens at the root (`https://localhost:56261/` redirects to `/swagger`).
+- Logs are written to `api/UserService/logs/demoai-YYYYMMDD.log`, rolling daily and keeping 31 files.
+- Levels come from `appsettings.json` under `Serilog:MinimumLevel`; the Development file raises EF SQL statements and Hermes HTTP traffic to Information.
 
 ## How to Run Locally (Angular)
 ```bash
-cd D:\Development\DemoAI\client
+cd client
 npm install
 ng serve --open
 ```
-It will connect to the API on port 4200 via proxy configured in `proxy.conf.json`.
+The dev server proxies `/api/*` to the API via `proxy.conf.json`, so run both together.
+
+## Logging and Diagnosis
+Every request carries an `X-Correlation-Id`, generated by the Angular client and echoed back in the response. All log lines produced by that request — authentication, EF queries, Hermes calls — share the id, so filtering the Logs page by it returns the whole story for one user action.
+
+The Logs page (`/logs`) tails the rolling file live: pick a file, filter by minimum level, or search for text or a correlation id. It replays recent history on open rather than showing only new lines. Serilog writes one event across several physical lines (stack traces, multi-line SQL), and continuation lines follow the verdict of the event they belong to.
+
+Serilog was chosen over OpenTelemetry/Grafana as right-sized for this project. Scaling up later means swapping in a sink such as Seq (`Serilog.Sinks.Seq`) — no call-site changes required.
+
+## Known Gaps
+- **Secrets are not protected.** The `sa` connection string sits in `appsettings.json` and the Hermes API key is stored unencrypted in `hermes-settings.json`. Use environment variables or a secret store before deploying anywhere real.
+- **The refresh-token path is dead code.** `POST /api/users/token-login` and `HermesClient.StoreRefreshToken` exist, but nothing calls them — no JWT refresh flow is wired up. Tokens expire after one hour and the client redirects to login.
+- **Schema drift.** Tables are created by `db/01_identity_schema.sql`, not EF migrations, so the two can diverge silently.
+- **No registration screen beyond the login toggle**, and no tests for the Angular client.
+
+## Testing Notes
+`dotnet test api/Tests` runs 19 tests using `WebApplicationFactory<Program>` with an EF InMemory store and a stubbed `HttpClient`, so Hermes is never contacted. The Hermes agent runs on a separate machine and is not reachable from a development box — verify changes with `dotnet build`, `dotnet test` and `ng build`, and test the Hermes paths manually against that host.
 
 ---
 Feel free to ask for any adjustments or next steps!
