@@ -33,9 +33,11 @@ interface LogLine { line: string; level: string | null; time: string | null; }
         <button (click)="copy()">{{copied ? 'Copied' : 'Copy'}}</button>
       </div>
 
-      @if (!streaming) { <p class="hint">Open this page, then use the app — new log lines appear live.</p> }
+      <!-- Newest first, so new lines never scroll out of view and a pinned "Follow"
+           button is unnecessary: the thing you are watching stays at the top. -->
       <div class="log-view"><pre>{{text()}}</pre></div>
       @if (error) { <p class="error">{{error}}</p> }
+      <p class="hint">{{ lines.length }} lines @if (!streaming) { &middot; {{ error || 'not connected' }} }</p>
     </section>
   `
 })
@@ -52,20 +54,22 @@ export class LogsComponent implements OnInit, OnDestroy {
 
   constructor(private http: HttpClient, private auth: AuthService) {}
 
-  ngOnInit() {
+  ngOnInit() { this.reloadFiles(); this.connect(); }
+  ngOnDestroy() { this.stop(); }
+
+  reloadFiles() {
     this.http.get<{ name: string }[]>('/api/logs').subscribe({
       next: f => this.files = f.map(x => x.name),
       error: () => this.error = 'Could not list log files'
     });
-    this.connect();
   }
 
-  ngOnDestroy() { this.stop(); }
   select(name: string) { this.selected = name; this.reconnect(); }
   clear() { this.lines = []; }
-  // Angular templates do not allow arrow functions in bindings, so the join lives here.
+  reconnect() { this.lines = []; this.reloadFiles(); this.connect(); }
+
+  // Newest first: each incoming line goes to the front of the list.
   text() { return this.lines.map(l => l.line).join('\n'); }
-  reconnect() { this.lines = []; this.connect(); }
 
   private stop() { this.abort?.abort(); this.abort = undefined; this.streaming = false; }
 
@@ -98,10 +102,10 @@ export class LogsComponent implements OnInit, OnDestroy {
         for (const event of events) {
           const data = event.split('\n').find(l => l.startsWith('data: '))?.slice(6);
           if (!data) continue;
-          try { this.lines.push(JSON.parse(data)); } catch { /* partial frame, skip */ }
+          try { this.lines.unshift(JSON.parse(data)); } catch { /* partial frame, skip */ }
         }
-        if (this.lines.length > 3000) this.lines.splice(0, 500);
-        setTimeout(() => document.querySelector('.log-view')?.scrollTo(0, 1e9));
+        // Keep the newest window; older lines are still available in the file itself.
+        if (this.lines.length > 3000) this.lines.length = 3000;
       }
       this.streaming = false;
     } catch (e) {

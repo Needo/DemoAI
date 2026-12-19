@@ -1,0 +1,5 @@
+[14:34:20 INF] Starting DemoAI API (Development)
+[14:34:20 INF] Now listening on: http://localhost:5699
+[14:34:20 INF] Application started. Press Ctrl+C to shut down.
+[14:34:20 INF] Hosting environment: Development
+[14:34:20 INF] Content root path: D:\Development\DemoAI\api\UserService
