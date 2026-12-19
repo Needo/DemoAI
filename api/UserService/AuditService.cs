@@ -50,14 +50,16 @@ public class AuditService
                 TimestampUtc = DateTime.UtcNow,
                 Category = Truncate(category, 50),
                 Action = Truncate(action, 100),
-                TargetId = Truncate(targetId, 450),
-                Details = Truncate(details, 2000),
-                ActorUserId = Truncate(actorUserId, 450),
-                ActorName = Truncate(actorName, 256),
+                TargetId = targetId is null ? null : Truncate(targetId, 450),
+                Details = details is null ? null : Truncate(details, 2000),
+                ActorUserId = actorUserId is null ? null : Truncate(actorUserId, 450),
+                ActorName = actorName is null ? null : Truncate(actorName, 256),
                 CorrelationId = context?.Items.TryGetValue("CorrelationId", out var cid) == true
-                    ? Truncate(cid?.ToString(), 64)
+                    ? (cid is null ? null : Truncate(cid.ToString(), 64))
                     : null,
-                IpAddress = Truncate(context?.Connection.RemoteIpAddress?.ToString(), 64)
+                IpAddress = context?.Connection.RemoteIpAddress is { } ip
+                    ? Truncate(ip.ToString(), 64)
+                    : null
             });
 
             await _db.SaveChangesAsync();
@@ -110,6 +112,9 @@ public class AuditService
     public async Task<List<string>> CategoriesAsync() =>
         await _db.AuditEntries.Select(a => a.Category).Distinct().OrderBy(c => c).ToListAsync();
 
-    private static string? Truncate(string? value, int max) =>
-        string.IsNullOrEmpty(value) ? value : (value.Length <= max ? value : value[..max]);
+    // Category and Action are NOT NULL columns, so the helpers keep their non-null contract:
+    // a null argument falls back to empty rather than returning string?, which would leak a
+    // nullability warning into every assignment site.
+    private static string Truncate(string? value, int max) =>
+        string.IsNullOrEmpty(value) ? string.Empty : (value.Length <= max ? value : value[..max]);
 }
