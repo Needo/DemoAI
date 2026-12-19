@@ -2,48 +2,59 @@ import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
 import { AuthService } from './auth.service';
+import { FilterBarComponent, FilterOption } from './filter-bar.component';
 
 interface LogLine { line: string; level: string | null; time: string | null; }
 
 @Component({
   selector: 'app-logs',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, FilterBarComponent],
   template: `
     <h2>Live logs</h2>
     <section class="card stack">
-      <div class="row">
-        <select [value]="selected" (change)="select($any($event.target).value)">
+      <app-filter-bar
+        [options]="levels"
+        allLabel="All levels"
+        searchPlaceholder="Filter text or correlation id"
+        applyLabel="Apply"
+        selectName="logLevel"
+        searchName="logQuery"
+        [(selected)]="level"
+        [(search)]="query"
+        [error]="error"
+        (apply)="reconnect()"
+        (resetted)="reconnect()">
+        <select extra [value]="selectedFile" (change)="pickFile($any($event.target).value)">
           <option value="">Latest (today)</option>
           @for (file of files; track file) { <option [value]="file">{{file}}</option> }
         </select>
-
-        <select [(ngModel)]="level" name="level" (ngModelChange)="reconnect()">
-          <option value="">All levels</option>
-          <option value="debug">Debug+</option>
-          <option value="info">Info+</option>
-          <option value="warn">Warnings+</option>
-          <option value="error">Errors only</option>
-        </select>
-
-        <input placeholder="Filter text or correlation id" [(ngModel)]="query" name="query"
-               (keyup.enter)="reconnect()">
-        <button (click)="reconnect()">Apply</button>
-        <button (click)="clear()">Clear</button>
-        <button (click)="copy()">{{copied ? 'Copied' : 'Copy'}}</button>
-      </div>
+        <div actions>
+          <button (click)="clear()">Clear</button>
+          <button (click)="copy()">{{copied ? 'Copied' : 'Copy'}}</button>
+        </div>
+      </app-filter-bar>
 
       <!-- Newest first, so new lines never scroll out of view and a pinned "Follow"
            button is unnecessary: the thing you are watching stays at the top. -->
       <div class="log-view"><pre>{{text()}}</pre></div>
-      @if (error) { <p class="error">{{error}}</p> }
       <p class="hint">{{ lines.length }} lines @if (!streaming) { &middot; {{ error || 'not connected' }} }</p>
     </section>
   `
 })
 export class LogsComponent implements OnInit, OnDestroy {
   files: string[] = [];
-  selected = '';
+  selectedFile = '';
+
+  // Same tokens the API's ParseLevel accepts (Serilog short forms), so a choice here can
+  // never produce a filter the server silently ignores.
+  readonly levels: FilterOption[] = [
+    { value: 'debug', label: 'Debug+' },
+    { value: 'info', label: 'Info+' },
+    { value: 'warn', label: 'Warnings+' },
+    { value: 'error', label: 'Errors only' }
+  ];
+
   level = '';
   query = '';
   lines: LogLine[] = [];
@@ -64,9 +75,9 @@ export class LogsComponent implements OnInit, OnDestroy {
     });
   }
 
-  select(name: string) { this.selected = name; this.reconnect(); }
+  pickFile(name: string) { this.selectedFile = name; this.reconnect(); }
   clear() { this.lines = []; }
-  reconnect() { this.lines = []; this.reloadFiles(); this.connect(); }
+  reconnect() { this.lines = []; this.error = ''; this.reloadFiles(); this.connect(); }
 
   // Newest first: each incoming line goes to the front of the list.
   text() { return this.lines.map(l => l.line).join('\n'); }
@@ -81,7 +92,7 @@ export class LogsComponent implements OnInit, OnDestroy {
     this.streaming = true;
 
     const params = new URLSearchParams();
-    if (this.selected) params.set('file', this.selected);
+    if (this.selectedFile) params.set('file', this.selectedFile);
     if (this.level) params.set('level', this.level);
     if (this.query.trim()) params.set('q', this.query.trim());
 

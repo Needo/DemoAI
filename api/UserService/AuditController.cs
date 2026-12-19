@@ -20,6 +20,7 @@ public class AuditController : ControllerBase
     public async Task<IActionResult> Search(
         [FromQuery] string? from,
         [FromQuery] string? to,
+        [FromQuery] string? range,
         [FromQuery] string? category,
         [FromQuery] string? actor,
         [FromQuery] string? q,
@@ -38,6 +39,21 @@ public class AuditController : ControllerBase
         // as the end date still returns rows written at 23:59 that day.
         var toUtc = toDay?.AddDays(1);
 
+        // A named preset (last24h, today, week...) is the shared way to ask for a rolling
+        // window. Explicit from/to win when both are given, so the UI's date inputs stay
+        // authoritative and a caller cannot smuggle a second window through 'range'.
+        if (string.IsNullOrWhiteSpace(from) && string.IsNullOrWhiteSpace(to))
+        {
+            if (!AuditRanges.TryResolve(range, out var presetFrom, out var presetTo))
+                return BadRequest(new
+                {
+                    error = $"'range' must be one of: {string.Join(", ", AuditRanges.Names)}.",
+                    ranges = AuditRanges.Names
+                });
+            fromUtc = presetFrom;
+            toUtc = presetTo;
+        }
+
         if (fromUtc.HasValue && toUtc.HasValue && fromUtc > toUtc)
             return BadRequest(new { error = "'from' cannot be after 'to'." });
 
@@ -51,6 +67,14 @@ public class AuditController : ControllerBase
         {
             count = rows.Count,
             truncated = rows.Count == take,
+            // Echo the window actually applied, in UTC. Callers that ask for "last 24 hours"
+            // can state in their own output which span they counted instead of assuming.
+            range = new
+            {
+                name = AuditRanges.Describe(range),
+                fromUtc,
+                toUtc
+            },
             entries = rows.Select(a => new
             {
                 a.Id,

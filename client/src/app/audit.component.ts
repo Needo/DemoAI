@@ -2,6 +2,8 @@ import { Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { AuthService } from './auth.service';
+import { FilterBarComponent, FilterOption } from './filter-bar.component';
+
 
 interface AuditEntry {
   id: number;
@@ -25,27 +27,38 @@ interface AuditEntry {
 @Component({
   selector: 'app-audit',
   standalone: true,
-  imports: [FormsModule],
+  imports: [FormsModule, FilterBarComponent],
   template: `
     <h2>Audit trail</h2>
     <section class="card stack">
-      <div class="row">
-        <label>From <input type="date" [(ngModel)]="from" name="from"></label>
-        <label>To <input type="date" [(ngModel)]="to" name="to"></label>
+      <app-filter-bar
+        [options]="categoryOptions()"
+        allLabel="All entities"
+        searchPlaceholder="Action, detail or correlation id"
+        applyLabel="Search"
+        selectName="auditCategory"
+        searchName="auditQuery"
+        [(selected)]="category"
+        [(search)]="query"
+        [error]="error"
+        [busy]="loading"
+        (apply)="search()"
+        (resetted)="reset()">
+        <div extra>
+          <!-- Named windows come from the server (AuditRanges), so "last 24 hours" means the
+               same span here, in the API and in what Hermes reports. Choosing a preset clears
+               the explicit dates because the API gives explicit dates precedence, and leaving
+               stale dates visible next to an applied preset would be misleading. -->
+          <select [(ngModel)]="range" name="auditRange" (ngModelChange)="pickRange()">
+            <option value="">Custom dates</option>
+            @for (r of ranges; track r.value) { <option [value]="r.value">{{r.label}}</option> }
+          </select>
+          <label>From <input type="date" [(ngModel)]="from" name="from" [disabled]="!!range"></label>
+          <label>To <input type="date" [(ngModel)]="to" name="to" [disabled]="!!range"></label>
+          <input placeholder="User" [(ngModel)]="actor" name="actor">
+        </div>
+      </app-filter-bar>
 
-        <select [(ngModel)]="category" name="category">
-          <option value="">All entities</option>
-          @for (c of categories; track c) { <option [value]="c">{{c}}</option> }
-        </select>
-
-        <input placeholder="User" [(ngModel)]="actor" name="actor">
-        <input placeholder="Action, detail or correlation id" [(ngModel)]="query" name="query"
-               (keyup.enter)="search()">
-        <button (click)="search()" [disabled]="loading">Search</button>
-        <button (click)="reset()">Reset</button>
-      </div>
-
-      @if (error) { <p class="error">{{error}}</p> }
       @if (loading) { <p class="hint">Searching...</p> }
 
       @if (entries.length) {
@@ -83,6 +96,20 @@ interface AuditEntry {
 export class AuditComponent implements OnInit {
   entries: AuditEntry[] = [];
   categories: string[] = [];
+
+  // Mirrors AuditRanges.Names on the server. Kept here only for the labels; the actual window
+  // is resolved server-side, so this list can never invent a range the API would reject.
+  readonly ranges: FilterOption[] = [
+    { value: 'last24h', label: 'Last 24 hours' },
+    { value: 'today', label: 'Today' },
+    { value: 'week', label: 'Last 7 days' },
+    { value: 'month', label: 'Last 30 days' },
+    { value: '2months', label: 'Last 2 months' },
+    { value: 'year', label: 'Last year' },
+    { value: 'all', label: 'All time' }
+  ];
+
+  range = '';
   from = '';
   to = '';
   category = '';
@@ -95,6 +122,8 @@ export class AuditComponent implements OnInit {
 
   constructor(private http: HttpClient, private auth: AuthService) {}
 
+  categoryOptions(): FilterOption[] { return this.categories.map(c => ({ value: c, label: c })); }
+
   ngOnInit() {
     // Categories come from the server so the dropdown can never list an entity type that no
     // longer exists, or miss one that was added in code.
@@ -105,12 +134,23 @@ export class AuditComponent implements OnInit {
     this.search();
   }
 
+  /** Picking a preset clears the explicit dates so what is shown matches what is applied. */
+  pickRange() {
+    if (this.range) { this.from = ''; this.to = ''; }
+    this.search();
+  }
+
   search() {
     this.loading = true;
     this.error = '';
     let params = new HttpParams().set('take', this.take);
-    if (this.from) params = params.set('from', this.from);
-    if (this.to) params = params.set('to', this.to);
+    // Only one window can be in force. The API ignores 'range' when dates are present, so
+    // sending both would make the result disagree with the dropdown selection.
+    if (this.range) params = params.set('range', this.range);
+    else {
+      if (this.from) params = params.set('from', this.from);
+      if (this.to) params = params.set('to', this.to);
+    }
     if (this.category) params = params.set('category', this.category);
     if (this.actor.trim()) params = params.set('actor', this.actor.trim());
     if (this.query.trim()) params = params.set('q', this.query.trim());
@@ -130,7 +170,7 @@ export class AuditComponent implements OnInit {
   }
 
   reset() {
-    this.from = this.to = this.category = this.actor = this.query = '';
+    this.range = this.from = this.to = this.category = this.actor = this.query = '';
     this.search();
   }
 

@@ -44,11 +44,14 @@ DemoAI/
 | **1 – Scaffold API** | Solution, projects, DbContext, Program.cs | `UserService`, `Program.cs`, `appsettings.json` | ✅ Done |
 | **2 – Hermes Proxy** | `HermesClient`, OpenAI-compatible contract | `HermesProxy.csproj`, `HermesClient.cs` | ✅ Done |
 | **3 – Endpoints** | Chat, schedules, settings controllers | `ChatController`, `SchedulesController`, `SettingsController` | ✅ Done |
-| **4 – Unit Tests** | Verify CRUD and proxy behaviour | `api/Tests` — 19 tests, all passing | ✅ Done |
+| **4 – Unit Tests** | Verify CRUD and proxy behaviour | `api/Tests` — 44 tests, all passing | ✅ Done |
 | **5 – Angular Client** | Login, user CRUD, settings, chat, logs | Components, services, routing | ✅ Done |
 | **6 – Logging & Instrumentation** | Correlated structured logging + live viewer | Serilog, `CorrelationIdMiddleware`, `LogsController`, Logs page | ✅ Done |
 | **7 – Docker & CI** | Containerize API, GitHub Actions | `Dockerfile`, `.github/workflows/ci.yml` | ⬜ Not started |
-| **8 – Documentation** | README + usage instructions | `README.md` | ⬜ In progress |
+| **8 – Documentation** | README + usage instructions | `README.md`, `ProjectPlan.md` | ✅ Done |
+| **9 – Audit Trail** | Record and search user actions | `AuditService`, `AuditController`, Audit page, `db/02_audit_schema.sql` | ✅ Done |
+| **10 – Hermes Reads the Audit Trail** | Named ranges + MCP tools on a machine credential | `AuditRanges`, `ServiceKeyAuthentication`, `AuditMcpTools`, `/mcp` | ✅ Done (needs Hermes-side config) |
+| **11 – Shared UI Filters** | One filter bar for Audit and Logs | `filter-bar.component.ts` | ✅ Done |
 
 ## How to Run Locally (API)
 ```bash
@@ -75,14 +78,25 @@ The Logs page (`/logs`) tails the rolling file live: pick a file, filter by mini
 
 Serilog was chosen over OpenTelemetry/Grafana as right-sized for this project. Scaling up later means swapping in a sink such as Seq (`Serilog.Sinks.Seq`) — no call-site changes required.
 
+## Asking Hermes About the Audit Trail
+The audit trail is reachable by the agent as well as by a human, through the same query code, so the two can never be given different answers.
+
+- **Named time windows.** `GET /api/audit?range=last24h` accepts `last24h`, `today`, `week`, `month`, `2months`, `year` and `all`. The window is resolved server-side (`AuditRanges`) against a single captured "now", so the UI, the API and Hermes all mean the same span. Explicit `from`/`to` take precedence over `range`; an unknown name returns 400 with the valid list. The response echoes the window it actually applied, in UTC.
+- **MCP tools.** `/mcp` exposes `audit_search` and `audit_categories`, read-only and backed by `AuditService`. Hermes asks for `range: "last24h"` rather than computing dates itself, which removes the class of error where the model reports on the wrong day.
+- **A machine credential, not a user password.** `/mcp` is protected by the separate `ServiceKey` scheme (`X-Service-Key` or `Authorization: Bearer <key>`), asserted only by the `McpService` policy. A user JWT cannot unlock it, and the service key cannot authenticate against the normal API — so a leaked agent credential cannot reach user, chat or settings endpoints, and actions the agent takes are attributed to the agent in the trail.
+- **Enabling it.** Set `ServiceKey:Key`, either in `hermes-settings.json` (gitignored) or the `SERVICE_KEY` environment variable. Left blank, the scheme reports "not configured" and `/mcp` stays closed — the feature is off by default. Put the same key in Hermes' MCP client configuration pointing at `https://<host>/mcp`.
+
 ## Known Gaps
+- **`GET /api/users` and `GET /api/users/{id}` have no `[Authorize]`.** The user list is readable anonymously. A test asserting otherwise surfaced this; it should be locked down before anything real lives in this database.
 - **Secrets are not protected.** The `sa` connection string sits in `appsettings.json` and the Hermes API key is stored unencrypted in `hermes-settings.json`. Use environment variables or a secret store before deploying anywhere real.
 - **The refresh-token path is dead code.** `POST /api/users/token-login` and `HermesClient.StoreRefreshToken` exist, but nothing calls them — no JWT refresh flow is wired up. Tokens expire after one hour and the client redirects to login.
 - **Schema drift.** Tables are created by `db/01_identity_schema.sql`, not EF migrations, so the two can diverge silently.
 - **No registration screen beyond the login toggle**, and no tests for the Angular client.
 
 ## Testing Notes
-`dotnet test api/Tests` runs 19 tests using `WebApplicationFactory<Program>` with an EF InMemory store and a stubbed `HttpClient`, so Hermes is never contacted. The Hermes agent runs on a separate machine and is not reachable from a development box — verify changes with `dotnet build`, `dotnet test` and `ng build`, and test the Hermes paths manually against that host.
+`dotnet test api/Tests` runs 44 tests using `WebApplicationFactory<Program>` with an EF InMemory store and a stubbed `HttpClient`, so Hermes is never contacted. The Hermes agent runs on a separate machine and is not reachable from a development box — verify changes with `dotnet build`, `dotnet test` and `ng build`, and test the Hermes paths manually against that host.
+
+The API targets **net11.0** (upgraded from net8 in this branch). The MCP server package requires net10 or newer, and mixing an out-of-band `System.Text.Json` with the runtime's built-in one breaks Kestrel at request time — keep first-party packages aligned with the target framework rather than pinning them lower.
 
 ---
 Feel free to ask for any adjustments or next steps!

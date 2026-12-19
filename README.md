@@ -67,6 +67,25 @@ Settings saved through the UI persist to `hermes-settings.json` next to the API 
 
 Hermes typically runs on its own machine. If chat fails, check that the endpoint is reachable *from the machine running the API*, not from your browser.
 
+## Letting Hermes read the audit trail
+
+Two pieces, both already in place on the API side:
+
+**Named time windows.** `GET /api/audit?range=last24h` accepts `last24h`, `today`, `week`, `month`, `2months`, `year`, `all`. The window is computed server-side, so nobody has to guess today's date. Explicit `from`/`to` override `range`.
+
+**MCP tools.** `/mcp` exposes `audit_search` and `audit_categories`, read-only and running the same query the Audit page uses. To turn it on, give the agent a machine credential:
+
+```json
+// hermes-settings.json (git-ignored), or the SERVICE_KEY environment variable
+{ "serviceKey": "a-long-random-string" }
+```
+
+Then point Hermes' MCP client at `https://<api-host>/mcp` and have it send that value as `X-Service-Key`. Leave the key blank and `/mcp` stays closed — the feature is off by default.
+
+The credential is deliberately separate from user login: a user JWT cannot open `/mcp`, and the service key cannot authenticate against the normal API. A leaked agent credential therefore cannot reach users, chat or settings, and everything the agent reads is attributed to the agent in the trail.
+
+Ask Hermes *"who logged in during the last 24 hours?"* and it should call `audit_search` with `range: "last24h"`, `category: "auth"` and report back the rows it got — the same rows the Audit page shows for that preset.
+
 ## Logging
 
 Logs go to `api/UserService/logs/demoai-YYYYMMDD.log`, rolling daily and keeping 31 files.
@@ -89,7 +108,7 @@ Verbosity is configuration-driven — `Serilog:MinimumLevel` in `appsettings.jso
 dotnet test api/Tests
 ```
 
-19 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
+44 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
 
 ## Security notes
 
@@ -98,6 +117,7 @@ This is a development setup, not a deployment recipe:
 - The SQL `sa` credentials and the JWT signing key are committed in `appsettings.json`. Move them to environment variables (`JWT_KEY` overrides the key) or a secret store before deploying.
 - `hermes-settings.json` stores the Hermes API key unencrypted on disk.
 - Tokens expire after one hour with no refresh flow; the UI redirects to login when that happens.
+- `GET /api/users` and `GET /api/users/{id}` are not yet protected by `[Authorize]`, so the user list is readable anonymously. Lock this down before putting real accounts in the database.
 
 ## Project layout
 

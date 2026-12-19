@@ -32,6 +32,12 @@ public abstract class InMemoryApiFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+
+        // A service key must exist for the MCP tests to exercise the happy path. Without it
+        // the scheme reports "not configured" and every request stays anonymous, which would
+        // make a passing 401 test prove nothing.
+        builder.UseSetting("ServiceKey:Key", TestServiceKey.Value);
+
         builder.ConfigureTestServices(services =>
         {
             // Drop everything the SQL Server wiring contributed, including the options

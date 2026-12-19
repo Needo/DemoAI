@@ -97,6 +97,23 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
     });
 
+// Second scheme for machine callers (Hermes via MCP). It is not the default - the JWT
+// scheme stays default so ordinary API auth is unaffected - and is only ever evaluated by
+// the "McpService" policy below, which keeps a service key from unlocking user endpoints.
+builder.Services.AddAuthentication()
+    .AddScheme<ServiceKeyOptions, ServiceKeyAuthenticationHandler>(
+        ServiceKeyAuthenticationHandler.SchemeName, _ => { });
+
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("McpService", policy =>
+    {
+        policy.AuthenticationSchemes.Add(ServiceKeyAuthenticationHandler.SchemeName);
+        policy.RequireAuthenticatedUser();
+        policy.RequireRole("service");
+    });
+});
+
 // Identity also registers a cookie handler, whose challenge would redirect unauthenticated
 // API calls to a login page. This is a pure API (the Angular client lives elsewhere), so
 // force challenges onto the JWT scheme to get proper 401 responses instead of redirects.
@@ -131,6 +148,13 @@ if (File.Exists(hermesFile))
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         if (!string.IsNullOrWhiteSpace(saved?.Endpoint)) builder.Configuration["Hermes:Endpoint"] = saved.Endpoint;
         if (!string.IsNullOrWhiteSpace(saved?.ApiKey)) builder.Configuration["Hermes:ApiKey"] = saved.ApiKey;
+
+        // The MCP machine credential is read from the same gitignored file but through its own
+        // record, so it survives even though the Settings page writes back only Endpoint/ApiKey.
+        var secrets = JsonSerializer.Deserialize<HermesSecretsDto>(
+            File.ReadAllText(hermesFile),
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        if (!string.IsNullOrWhiteSpace(secrets?.ServiceKey)) builder.Configuration["ServiceKey:Key"] = secrets.ServiceKey;
     }
     catch (Exception ex)
     {
@@ -145,6 +169,13 @@ builder.Services.AddHttpClient<HermesClient>();
 // the correlation id and the caller's address without every controller having to pass them.
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<AuditService>();
+
+// MCP server exposing the audit tools to Hermes. Stateless: each tool call is a single
+// request, which suits a scheduler or agent that connects per question rather than holding
+// a session open.
+builder.Services.AddMcpServer()
+    .WithHttpTransport(opts => opts.Stateless = true)
+    .WithTools<AuditMcpTools>();
 
 var app = builder.Build();
 
@@ -210,6 +241,10 @@ app.UseHttpsRedirection();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+
+// MCP server for Hermes. Mounted last so it is not affected by the controller pipeline,
+// and protected by its own scheme: requests must present the service key, not a user JWT.
+app.MapMcp("/mcp").RequireAuthorization("McpService");
 
 try
 {

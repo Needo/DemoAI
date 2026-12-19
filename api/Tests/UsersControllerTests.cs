@@ -86,17 +86,17 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
     }
 
     [Fact]
-    public void Diagnostic_DirectUserManager()
+    public async Task Diagnostic_DirectUserManager()
     {
         using var scope = ((InMemoryFactory)_factory).Services.CreateScope();
         var mgr = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Identity.UserManager<IdentityUser>>();
-        var result = mgr.CreateAsync(new IdentityUser { UserName = "diaguser" }, "Pass123!").GetAwaiter().GetResult();
+        var result = await mgr.CreateAsync(new IdentityUser { UserName = "diaguser" }, "Pass123!");
         Assert.True(result.Succeeded, string.Join("; ", result.Errors.Select(e => e.Description)));
 
-        var found = mgr.FindByNameAsync("diaguser").GetAwaiter().GetResult();
+        var found = await mgr.FindByNameAsync("diaguser");
         Assert.NotNull(found);
 
-        var check = mgr.CheckPasswordAsync(found!, "Pass123!").GetAwaiter().GetResult();
+        var check = await mgr.CheckPasswordAsync(found!, "Pass123!");
         Assert.True(check);
     }
 
@@ -363,17 +363,17 @@ public class HermesClientTests
     }
 
     [Fact]
-    public void RefreshTokenStore_RoundTripsAndOverwrites()
+    public async Task RefreshTokenStore_RoundTripsAndOverwrites()
     {
         var userId = "rt-user-" + Guid.NewGuid();
         Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
 
         var client = new HermesClient(new HttpClient(), Config("https://hermes.test/v1"));
-        client.StoreRefreshToken(userId, "token-a").GetAwaiter().GetResult();
+        await client.StoreRefreshToken(userId, "token-a");
         Assert.True(HermesClient.ValidateRefreshToken(userId, "token-a"));
         Assert.False(HermesClient.ValidateRefreshToken(userId, "token-b"));
 
-        client.StoreRefreshToken(userId, "token-c").GetAwaiter().GetResult();
+        await client.StoreRefreshToken(userId, "token-c");
         Assert.True(HermesClient.ValidateRefreshToken(userId, "token-c"));
         Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
     }

@@ -15,3 +15,7 @@ public record EditDto(
 public record LoginDto(string Username, string Password);
 public record TokenLoginDto(string UserId, string RefreshToken);
 public record HermesSettingsDto(string? Endpoint, string? ApiKey);
+// The MCP machine credential lives in the same gitignored file but is deliberately kept out
+// of HermesSettingsDto: the Settings page round-trips its DTO through the browser, and a
+// write-back must never blank out or expose the service key.
+public record HermesSecretsDto(string? ServiceKey);
