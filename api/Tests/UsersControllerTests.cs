@@ -16,30 +16,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 /// <summary>
-/// Boots the real UserService API but swaps the SQL Server DbContext for an
-/// in-memory provider so tests do not require a database server.
+/// Boots the real UserService API with the shared in-memory DbContext setup.
 /// </summary>
-public class InMemoryFactory : WebApplicationFactory<Program>
+public class InMemoryFactory : InMemoryApiFactory
 {
-    // The database name must be stable for the lifetime of the factory. Generating it
-    // inside the AddDbContext options lambda would re-run that lambda once per DI scope
-    // and hand every scope its own empty in-memory database, so users created through
-    // the HTTP API would be invisible to login and to other scopes.
-    private readonly string _dbName = "TestDb-" + Guid.NewGuid();
-
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
-    {
-        builder.UseEnvironment("Testing");
-        builder.ConfigureTestServices(services =>
-        {
-            var descriptor = services.SingleOrDefault(
-                s => s.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
-            if (descriptor != null) services.Remove(descriptor);
-
-            services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseInMemoryDatabase(_dbName));
-        });
-    }
+    public InMemoryFactory() : base("TestDb") { }
 }
 
 public class UsersControllerTests : IClassFixture<InMemoryFactory>
@@ -186,27 +167,17 @@ public class UsersControllerTests : IClassFixture<InMemoryFactory>
 /// chat/schedule proxy pipeline (auth, routing, HermesClient) can be exercised
 /// end-to-end without a real Hermes service.
 /// </summary>
-public class HermesStubFactory : WebApplicationFactory<Program>
+public class HermesStubFactory : InMemoryApiFactory
 {
     public RecordingHandler Handler { get; } = new();
-    private readonly string _dbName = "HermesTestDb-" + Guid.NewGuid();
 
-    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    public HermesStubFactory() : base("HermesTestDb") { }
+
+    protected override void ConfigureTestOverrides(IServiceCollection services)
     {
-        builder.UseEnvironment("Testing");
-        builder.ConfigureTestServices(services =>
-        {
-            var descriptor = services.SingleOrDefault(
-                s => s.ServiceType == typeof(DbContextOptions<ApplicationDbContext>));
-            if (descriptor != null) services.Remove(descriptor);
-
-            services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseInMemoryDatabase(_dbName));
-
-            // Replace the typed client's outgoing handler with our recording stub.
-            services.AddHttpClient<HermesClient>()
-                    .ConfigurePrimaryHttpMessageHandler(() => Handler);
-        });
+        // Replace the typed client's outgoing handler with our recording stub.
+        services.AddHttpClient<HermesClient>()
+                .ConfigurePrimaryHttpMessageHandler(() => Handler);
     }
 }
 
