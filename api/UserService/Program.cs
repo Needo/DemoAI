@@ -147,6 +147,41 @@ var app = builder.Build();
 // request-logging middleware) carries it.
 app.UseMiddleware<CorrelationIdMiddleware>();
 
+// The Logs page polls /api/logs and holds /api/logs/stream open continuously, so its own
+// traffic dominates the file and buries real activity - it is the first noise you meet when
+// debugging the viewer itself. Serilog 8 exposes no message predicate on the request logger,
+// so this middleware sits IN FRONT OF it (registration order decides that: whoever registers
+// first wraps the others) and swaps in a logger that excludes events carrying a /api/logs
+// RequestPath. Only the completion event has that property, so any other log written during
+// those requests still lands; and a 500 is bumped to Error by GetLevel below, outside this
+// filter's Information-only reach.
+app.Use(async (context, next) =>
+{
+    if (!context.Request.Path.StartsWithSegments("/api/logs")) { await next(); return; }
+
+    var quietLogger = new LoggerConfiguration()
+        .MinimumLevel.Verbose()
+        .WriteTo.Logger(lc => lc
+            .Filter.ByExcluding(e =>
+                e.Properties.TryGetValue("RequestPath", out var path)
+                && path is Serilog.Events.ScalarValue { Value: string p }
+                && p.StartsWith("/api/logs"))
+            .WriteTo.File(
+                Path.Combine(app.Environment.ContentRootPath, "logs", "demoai-.log"),
+                rollingInterval: RollingInterval.Day,
+                fileSizeLimitBytes: 10_000_000,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: 31,
+                shared: true,
+                outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {CorrelationId} {Message:lj}{NewLine}{Exception}"))
+        .CreateLogger();
+
+    var previous = Log.Logger;
+    Log.Logger = quietLogger;
+    try { await next(); }
+    finally { Log.Logger = previous; quietLogger.Dispose(); }
+});
+
 // One line per request: method, path, status, elapsed. Replaces diag-req.txt.
 app.UseSerilogRequestLogging(options =>
 {

@@ -222,26 +222,42 @@ public class LogsController : ControllerBase
         return m.Success ? m.Groups[1].Value : null;
     }
 
-    private static LogLevel? ParseLevel(string? level) => level?.ToLowerInvariant() switch
+    /// <summary>
+    /// Maps a level token from the log file or a query string to a rank. Serilog's default
+    /// output template writes three-letter uppercase tokens (VRB DBG INF WRN ERR FTL), which
+    /// is what appears in the file; the long names come from the UI's filter dropdown. Both
+    /// must resolve, otherwise the level lookup returns null and the filter silently lets
+    /// every line through.
+    /// </summary>
+    private static LogLevel? ParseLevel(string? level) => level?.Trim().ToLowerInvariant() switch
     {
-        "trace" => Microsoft.Extensions.Logging.LogLevel.Trace,
-        "debug" or "dbug" => Microsoft.Extensions.Logging.LogLevel.Debug,
-        "info" => Microsoft.Extensions.Logging.LogLevel.Information,
-        "warn" => Microsoft.Extensions.Logging.LogLevel.Warning,
-        "error" or "err" => Microsoft.Extensions.Logging.LogLevel.Error,
-        "fatal" or "crit" => Microsoft.Extensions.Logging.LogLevel.Critical,
+        "vrb" or "trce" or "trace" or "verbose" => Microsoft.Extensions.Logging.LogLevel.Trace,
+        "dbg" or "dbug" or "debug" => Microsoft.Extensions.Logging.LogLevel.Debug,
+        "inf" or "info" or "information" => Microsoft.Extensions.Logging.LogLevel.Information,
+        "wrn" or "warn" or "warning" => Microsoft.Extensions.Logging.LogLevel.Warning,
+        "err" or "erro" or "error" => Microsoft.Extensions.Logging.LogLevel.Error,
+        "ftl" or "fatal" or "crit" or "critical" => Microsoft.Extensions.Logging.LogLevel.Critical,
         _ => null
     };
 
-    private static bool Matches(string line, LogLevel? minLevel, string? filter)
+    private bool Matches(string line, LogLevel? minLevel, string? filter)
     {
         if (minLevel != null)
         {
             var actual = ParseLevel(ExtractLevel(line));
-            // Lines with no recognisable level pass through rather than disappearing.
-            if (actual != null && actual < minLevel) return false;
+            // Continuation lines - exception stack traces and multi-line SQL - carry no level
+            // token of their own. Keep them only when the event they belong to passed, so a
+            // trace is not shown under "Errors only" nor detached from its parent error.
+            if (actual == null) return _lastEventPassed;
+            _lastEventPassed = actual >= minLevel;
+            return _lastEventPassed;
         }
         if (filter != null && !line.ToLowerInvariant().Contains(filter)) return false;
         return true;
     }
+
+    // Tracks whether the most recent level-bearing line passed the level filter, so its
+    // unlevelled continuation lines follow it. Per-request state: this controller instance
+    // is created per request, and one stream handles one file sequentially.
+    private bool _lastEventPassed = true;
 }
