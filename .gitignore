@@ -40,6 +40,9 @@ benchmarkdotnet-artifacts/
 # Hermes settings (contains API key)
 hermes-settings.json
 
+# Diagnostic log files from the JWT debugging session
+diag-*.txt
+
 # OS files
 Thumbs.db
 Desktop.ini

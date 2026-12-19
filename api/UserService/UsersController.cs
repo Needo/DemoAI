@@ -9,7 +9,12 @@ using System.Security.Claims;
 public class UsersController : ControllerBase
 {
     private readonly UserManager<IdentityUser> _userMgr;
-    public UsersController(UserManager<IdentityUser> userMgr) => _userMgr = userMgr;
+    private readonly IConfiguration _configuration;
+    public UsersController(UserManager<IdentityUser> userMgr, IConfiguration configuration)
+    {
+        _userMgr = userMgr;
+        _configuration = configuration;
+    }
 
     [HttpPost] // Create
     public async Task<IActionResult> Create([FromBody] RegisterDto dto)
@@ -77,8 +82,11 @@ public class UsersController : ControllerBase
 
     private string GenerateJwtToken(IdentityUser user)
     {
-        var key = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(System.Text.Encoding.ASCII.GetBytes(
-            System.Environment.GetEnvironmentVariable("JWT_KEY") ?? "SuperSecretKeyThatShouldBeLongEnough"));
+        // Program.cs resolves the effective key (JWT_KEY env var > Jwt:Key config > default)
+        // and publishes it back through configuration, so signing here always matches the
+        // key the bearer handler validates against.
+        var key = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(
+            System.Text.Encoding.UTF8.GetBytes(_configuration["Jwt:Key"] ?? "SuperSecretKeyThatShouldBeLongEnough"));
         var creds = new Microsoft.IdentityModel.Tokens.SigningCredentials(key, Microsoft.IdentityModel.Tokens.SecurityAlgorithms.HmacSha256);
         var claims = new[] {
             new Claim(ClaimTypes.NameIdentifier, user.Id),

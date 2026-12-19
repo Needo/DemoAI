@@ -12,7 +12,6 @@ import { AuthService } from './auth.service';
       @if (auth.loggedIn) {
         <a routerLink="/users" routerLinkActive="active">Users</a>
         <a routerLink="/chat" routerLinkActive="active">Chat</a>
-        <a routerLink="/logs" routerLinkActive="active">Logs</a>
         <a routerLink="/settings" routerLinkActive="active">Settings</a>
         <span class="spacer"></span>
         <button class="sm" (click)="logout()">Logout</button>

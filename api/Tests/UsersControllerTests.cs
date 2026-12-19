@@ -239,24 +239,18 @@ public class ChatProxyTests : IClassFixture<HermesStubFactory>
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.Token);
 
         var res = await _client.PostAsJsonAsync("/api/chat", new { Message = "hello hermes" });
-        if (!res.IsSuccessStatusCode)
-        {
-            var wwwAuth = res.Headers.WwwAuthenticate.ToString();
-            var body = await res.Content.ReadAsStringAsync();
-            throw new InvalidOperationException($"CHAT 401 diag => WWW-Authenticate: {wwwAuth} | Body: {body} | Token: {login.Token}");
-        }
         res.EnsureSuccessStatusCode();
         var reply = await res.Content.ReadFromJsonAsync<ReplyBody>(CaseInsensitive);
         Assert.Equal("stub-reply", reply!.Reply);
 
-        // The stub must have received exactly one POST to the Hermes /chat endpoint.
+        // The stub must have received exactly one POST to the Hermes chat-completions endpoint.
         var req = Assert.Single(_factory.Handler.Requests);
         Assert.Equal(HttpMethod.Post, req.Method);
-        Assert.Equal("https://mock.hermees.ai/v1/chat", req.Uri.ToString());
+        Assert.Equal("https://mock.hermees.ai/v1/chat/completions", req.Uri.ToString());
 
         var payload = JsonSerializer.Deserialize<ChatPayload>(req.Body, CaseInsensitive);
-        Assert.Equal("hello hermes", payload!.Message);
-        Assert.False(string.IsNullOrEmpty(payload.UserId));
+        Assert.Equal("user", payload!.Messages[0].Role);
+        Assert.Equal("hello hermes", payload.Messages[0].Content);
     }
 
     [Fact]
@@ -289,7 +283,11 @@ public class ChatProxyTests : IClassFixture<HermesStubFactory>
 
     private record TokenBody(string Token);
     private record ReplyBody(string Reply);
-    private record ChatPayload(string Message, string UserId);
+    // The proxy sends an OpenAI-compatible completion request: message text lives inside
+    // messages[], not in a flat Message field, and the user id is carried by the bearer
+    // token rather than the body.
+    private record ChatPayload(string Model, ChatMessage[] Messages);
+    private record ChatMessage(string Role, string Content);
     private record SchedulePayload(ScheduleDto Dto, string UserId);
 }
 
@@ -298,18 +296,25 @@ public class ChatProxyTests : IClassFixture<HermesStubFactory>
 /// </summary>
 public class HermesClientTests
 {
-    private static IConfiguration Config(string endpoint) =>
+    private static IConfiguration Config(string endpoint, string? chatPath = null) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new System.Collections.Generic.Dictionary<string, string?>
             {
-                ["Hermes:Endpoint"] = endpoint
+                ["Hermes:Endpoint"] = endpoint,
+                ["Hermes:ChatPath"] = chatPath
             })
             .Build();
 
+    private static string OpenAiReply(string content) =>
+        JsonSerializer.Serialize(new
+        {
+            choices = new[] { new { message = new { role = "assistant", content } } }
+        });
+
     [Fact]
-    public async Task SendChatAsync_PostsToEndpointChat_AndReturnsReply()
+    public async Task SendChatAsync_PostsToChatCompletions_AndReturnsReply()
     {
-        var handler = new RecordingHandler { ResponseJson = "\"hello-from-hermes\"" };
+        var handler = new RecordingHandler { ResponseJson = OpenAiReply("hello-from-hermes") };
         var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
 
         var reply = await client.SendChatAsync("hi there", "user-42");
@@ -317,12 +322,24 @@ public class HermesClientTests
         Assert.Equal("hello-from-hermes", reply);
         var req = Assert.Single(handler.Requests);
         Assert.Equal(HttpMethod.Post, req.Method);
-        Assert.Equal("https://hermes.test/v1/chat", req.Uri.ToString());
+        Assert.Equal("https://hermes.test/v1/chat/completions", req.Uri.ToString());
 
         var payload = JsonSerializer.Deserialize<ChatPayload>(req.Body,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        Assert.Equal("hi there", payload!.Message);
-        Assert.Equal("user-42", payload.UserId);
+        Assert.Equal("user", payload!.Messages[0].Role);
+        Assert.Equal("hi there", payload.Messages[0].Content);
+    }
+
+    [Fact]
+    public async Task SendChatAsync_HonoursConfigurableChatPath()
+    {
+        var handler = new RecordingHandler { ResponseJson = OpenAiReply("ok") };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1", chatPath: "/chat"));
+
+        await client.SendChatAsync("hi", "user-1");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal("https://hermes.test/v1/chat", req.Uri.ToString());
     }
 
     [Fact]
@@ -332,6 +349,26 @@ public class HermesClientTests
         var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
 
         await Assert.ThrowsAsync<HttpRequestException>(() => client.SendChatAsync("hi", "user-1"));
+    }
+
+    [Fact]
+    public async Task SendChatAsync_ThrowsOnUnrecognisedShape()
+    {
+        var handler = new RecordingHandler { ResponseJson = "{\"something\":\"else\"}" };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SendChatAsync("hi", "user-1"));
+    }
+
+    [Theory]
+    [InlineData("{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"hi\"}}]}", "hi")]
+    [InlineData("\"bare-string\"", "bare-string")]
+    [InlineData("{\"choices\":[{\"text\":\"from-text\"}]}", "from-text")]
+    [InlineData("{\"content\":\"flat-content\"}", "flat-content")]
+    public void ExtractAssistantContent_HandlesKnownShapes(string json, string expected)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(expected, HermesClient.ExtractAssistantContent(doc.RootElement));
     }
 
     [Fact]
@@ -370,7 +407,8 @@ public class HermesClientTests
         Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
     }
 
-    private record ChatPayload(string Message, string UserId);
+    private record ChatPayload(string Model, ChatMessage[] Messages);
+    private record ChatMessage(string Role, string Content);
     private record SchedulePayload(ScheduleDto Dto, string UserId);
 }
 
@@ -380,7 +418,10 @@ public class HermesClientTests
 public class RecordingHandler : HttpMessageHandler
 {
     public System.Collections.Generic.List<RecordedRequest> Requests { get; } = new();
-    public string ResponseJson { get; set; } = "\"stub-reply\"";
+    // Default body is a valid OpenAI-style completion so the proxy tests exercise the
+    // real parsing path.
+    public string ResponseJson { get; set; } =
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"stub-reply\"}}]}";
     public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
 
     protected override async System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
