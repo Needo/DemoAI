@@ -1,6 +1,6 @@
 # DemoAI
 
-A full-stack starter for talking to a self-hosted **Hermes** AI agent: an ASP.NET Core 8 Web API handling users, authentication and proxying, with an Angular 17 single-page app on top. Includes structured logging with a live in-browser log viewer.
+A full-stack starter for talking to a self-hosted **Hermes** AI agent: an ASP.NET Core 11 Web API handling users, authentication and proxying, with an Angular 17 single-page app on top. Includes structured logging with a live in-browser log viewer.
 
 ```
 Browser ──► Angular SPA ──► ASP.NET Core API ──► Hermes agent (separate machine)
@@ -21,12 +21,16 @@ Browser ──► Angular SPA ──► ASP.NET Core API ──► Hermes agent 
 
 ## Prerequisites
 
-- .NET SDK 8.0
+- .NET SDK 11.0 (every project in `api/` targets `net11.0`)
 - SQL Server (any edition) with a `DemoAI` database
 - Node.js 18+ and Angular CLI
 - A Hermes agent exposing an OpenAI-compatible `/chat/completions` endpoint
+- Docker, only if you would rather run the stack in containers than install the above (see *Container deployment*)
 
 ## Quick start
+
+The steps below run everything on the local machine. For a containerised stack, skip to
+*Container deployment* and use `docker compose up -d --build`.
 
 **1. Create the database tables**
 
@@ -73,14 +77,34 @@ Two pieces, both already in place on the API side:
 
 **Named time windows.** `GET /api/audit?range=last24h` accepts `last24h`, `today`, `week`, `month`, `2months`, `year`, `all`. The window is computed server-side, so nobody has to guess today's date. Explicit `from`/`to` override `range`.
 
-**MCP tools.** `/mcp` exposes `audit_search` and `audit_categories`, read-only and running the same query the Audit page uses. To turn it on, give the agent a machine credential:
+**MCP tools.** `/mcp` exposes `audit_search` and `audit_categories`, read-only and running the same query the Audit page uses. To turn it on, give the agent a machine credential — one shared secret you invent, that only the API and Hermes know about.
+
+Put it in **`api/UserService/hermes-settings.json`**, next to `Program.cs`, on the machine that runs the API. This file is *not* Hermes' configuration and is not in the repository (it is git-ignored); it is the API's own override file, written by the Settings page when you change the Hermes endpoint. If you have never used the Settings page it will not exist — create it. Merge, don't replace, if the Settings page already put endpoint settings in it:
 
 ```json
-// hermes-settings.json (git-ignored), or the SERVICE_KEY environment variable
-{ "serviceKey": "a-long-random-string" }
+{
+  "endpoint": "https://your-hermes-host/v1",
+  "apiKey": "",
+  "serviceKey": "<the secret you invented>"
+}
 ```
 
-Then point Hermes' MCP client at `https://<api-host>/mcp` and have it send that value as `X-Service-Key`. Leave the key blank and `/mcp` stays closed — the feature is off by default.
+Or skip the file and set the environment variable `SERVICE_KEY` for the API process. The environment variable wins over the file. Restart the API after changing either.
+
+The key is off by default: with no key configured, `/mcp` answers 401 to everything, so leaving it unset disables the feature.
+
+Then point Hermes' MCP client at `http://<api-host>:5080/mcp` and have it send the same secret as the `X-Service-Key` header (an `Authorization: Bearer <key>` header works too). Hermes runs on its own machine, so the API has to be listening on an address reachable from there — `dotnet run --urls http://0.0.0.0:5080` plus one inbound firewall rule. Plain HTTP on a separate port is deliberate: port 56261 uses the ASP.NET *development* certificate, which the other machine does not trust, and MCP there fails on the certificate rather than on anything wrong with the setup.
+
+The ready-to-merge config lives in this repository:
+
+```
+hermes/config.yaml      mcp_servers entry for Hermes' ~/.hermes/config.yaml  (url, header, tool allowlist)
+hermes/.env.example     DEMOAPI_SERVICE_KEY for Hermes' ~/.hermes/.env
+hermes/README.md        apply order, transport fallbacks, and how to read the logs when it fails
+scripts/check-mcp.ps1   drives the MCP handshake against /mcp with no Hermes involved
+```
+
+`scripts/check-mcp.ps1` is the step to take before blaming the agent: it performs `initialize`, `notifications/initialized` and `tools/list` against the API, prints the tools it found, makes one real `audit_search` call, and re-runs the handshake *without* the key to confirm the endpoint still answers 401 to anonymous callers. If it passes, the API side is correct and anything left is on the Hermes machine or in the network path between them.
 
 The credential is deliberately separate from user login: a user JWT cannot open `/mcp`, and the service key cannot authenticate against the normal API. A leaked agent credential therefore cannot reach users, chat or settings, and everything the agent reads is attributed to the agent in the trail.
 
@@ -102,13 +126,65 @@ Open **Logs** in the UI to watch them live: choose a file, filter by minimum lev
 
 Verbosity is configuration-driven — `Serilog:MinimumLevel` in `appsettings.json`. The Development profile additionally logs EF SQL statements and Hermes HTTP traffic at Information level, which is what you want while debugging the connection to a remote agent.
 
+## Container deployment
+
+Three containers: SQL Server, the API, and the Angular SPA behind nginx (which takes over the
+reverse-proxying that `proxy.conf.json` does during `ng serve`).
+
+```bash
+copy .env.example .env      # fill in MSSQL_SA_PASSWORD, JWT_KEY, SERVICE_KEY
+docker compose up -d --build
+```
+
+| Service | URL | Notes |
+|---|---|---|
+| client | `http://localhost:8081/` | the app; proxies `/api` to the API |
+| api | `http://localhost:8080/` | Swagger at `/swagger`, **MCP for Hermes at `/mcp`** |
+| mssql | `localhost:1433` | published by default; delete that port mapping to keep it inside the compose network |
+
+SQL Server is the demanding container here: give Docker about 4 GB of memory (Docker Desktop →
+Settings → Resources), otherwise the database container is killed while starting and the API never
+becomes healthy.
+
+Point Hermes at `http://<this machine>:8080/mcp` with `X-Service-Key` set to the same `SERVICE_KEY`
+value from `.env`. `HERMES_ENDPOINT` in `.env` is the other direction — where the API sends chat and
+schedule requests; use `http://host.docker.internal:8642/v1` if Hermes runs on the Docker host, or
+`http://<hermes-ip>:8642/v1` if it runs elsewhere.
+
+Things worth knowing before you debug a cold container:
+
+- **No secrets in images.** `.dockerignore` excludes `hermes-settings.json` and `.env`, so in the
+  container every secret arrives as an environment variable: `ConnectionStrings__Default`, `JWT_KEY`,
+  `SERVICE_KEY`, `Hermes__Endpoint`, `Hermes__ApiKey`. That only works because the settings file is
+  absent — `Program.cs` applies it *on top of* the environment. If you mount it into a container,
+  `endpoint`/`apiKey` there win over what you set in `.env` (the file never overrides `SERVICE_KEY`,
+  which the environment always wins).
+- **Saving from the Settings page inside a container does not persist.** It writes
+  `hermes-settings.json` to the container filesystem, which is thrown away on the next rebuild. Use
+  `.env` instead, or mount a volume at `/app`.
+- **Schema comes from `db/`, not migrations.** The compose file mounts `db/01_identity_schema.sql`
+  and `db/02_audit_schema.sql` (plus a small `CREATE DATABASE` step) into
+  `/docker-entrypoint-initdb.d`, which SQL Server runs **only when its data volume is empty**. To
+  rebuild the database from scratch: `docker compose down -v && docker compose up -d`.
+- **Logs survive restarts** via the `api-logs` volume mounted at `/app/logs`, so the in-browser Logs
+  page still works and shows history from previous runs.
+- **The API listens on plain HTTP**, intentionally: with no HTTPS port available the
+  `UseHttpsRedirection()` middleware logs one warning and passes requests through, which is what lets
+  Hermes connect without trusting a development certificate. Put TLS in front (nginx, your ingress) if
+  traffic ever leaves the LAN.
+- `dotnet/aspnet:11.0` base images match the project's `net11.0` target — a net8 image cannot run it.
+
+`scripts/smoke-stack.ps1` proves the stack end to end without Hermes or a browser: containers
+healthy, SPA served, nginx proxying `/api`, schema applied, register + login + audit write, and a
+real MCP `audit_search` using the key from `.env`.
+
 ## Tests
 
 ```bash
 dotnet test api/Tests
 ```
 
-48 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
+50 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
 
 ## Security notes
 
@@ -122,11 +198,16 @@ This is a development setup, not a deployment recipe:
 ## Project layout
 
 ```
-api/UserService      ASP.NET Core Web API — controllers, auth, logging setup
+api/UserService      ASP.NET Core Web API — controllers, auth, logging setup, MCP server at /mcp
 api/HermesProxy      Class library: HTTP client for the Hermes agent
 api/Tests            xUnit tests (WebApplicationFactory + stubbed HttpClient)
 client/              Angular 17 standalone SPA
-db/                  Identity schema SQL
+db/                  Identity + audit schema SQL (also what the SQL Server container runs on first start)
+docker/              Dockerfile.api, Dockerfile.client, nginx.conf, sql-init/
+docker-compose.yml   SQL Server + API + client; secrets come from .env
+.env.example         the three secrets the containers need (copy to .env)
+hermes/              Hermes-side MCP config: config.yaml, .env.example, README.md
+scripts/             check-mcp.ps1 (MCP handshake probe), smoke-stack.ps1 (compose smoke test)
 ```
 
 See `ProjectPlan.md` for the phase-by-phase status and known gaps.
