@@ -17,11 +17,17 @@
 .EXAMPLE
     .\scripts\check-mcp.ps1 -BaseUrl http://localhost:8080 -ServiceKey oDS6...
         Point it at the Docker deployment, or pass the key explicitly.
+
+.EXAMPLE
+    .\scripts\check-mcp.ps1 -BaseUrl https://localhost:56261 -SkipCertificateCheck
+        The Visual Studio debug profile: https is the only usable dev port (HTTP redirects
+        to it) and it serves the untrusted ASP.NET development certificate.
 #>
 param(
     [string] $BaseUrl = "http://localhost:5080",
     [string] $ServiceKey,
-    [switch] $SkipNegativeTest
+    [switch] $SkipNegativeTest,
+    [switch] $SkipCertificateCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,8 +56,16 @@ $headers = @{
 }
 
 function Invoke-Mcp([string] $body, [hashtable] $hdrs) {
-    return Invoke-WebRequest -Method Post -Uri $endpoint -Headers $hdrs -Body $body `
-        -SkipHttpErrorCheck -TimeoutSec 30
+    $splat = @{
+        Method            = "Post"
+        Uri               = $endpoint
+        Headers           = $hdrs
+        Body              = $body
+        SkipHttpErrorCheck = $true
+        TimeoutSec        = 30
+    }
+    if ($SkipCertificateCheck) { $splat["SkipCertificateCheck"] = $true }
+    return Invoke-WebRequest @splat
 }
 
 function Get-JsonRpcFromResponse($response) {
