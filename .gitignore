@@ -40,6 +40,9 @@ benchmarkdotnet-artifacts/
 # Hermes settings (contains API key)
 hermes-settings.json
 
+# Local copy of the Hermes CLI config, shared for reference only
+api/UserService/config.yaml
+
 # docker compose secrets (MSSQL_SA_PASSWORD, JWT_KEY, SERVICE_KEY, HERMES_API_KEY)
 .env
 !.env.example
