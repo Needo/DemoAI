@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Threading;
@@ -6,6 +8,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Collections.Concurrent;
 using System.Text.Json;
+
+/// <summary>One conversation turn sent to Hermes (role is 'user' or 'assistant').</summary>
+public record ChatTurnDto(string Role, string Content);
 
 public class HermesClient
 {
@@ -27,24 +32,33 @@ public class HermesClient
         return Task.CompletedTask;
     }
     public static bool ValidateRefreshToken(string userId, string token) => Tokens.TryGetValue(userId,out var t)&&t==token;
-    public async Task<string> SendChatAsync(string message, string userId)
+    /// <summary>
+    /// Sends a chat turn. When the caller passes <paramref name="history"/> - the stored
+    /// session transcript ending with the current user message - it is forwarded verbatim so
+    /// Hermes keeps multi-turn context across page reloads. Without it the request is a
+    /// single user message, as before.
+    /// </summary>
+    public async Task<string> SendChatAsync(string message, string userId, IReadOnlyList<ChatTurnDto>? history = null)
     {
-        using var resp = await PostChatAsync(message, stream: false, userId, cancellationToken: CancellationToken.None);
+        using var resp = await PostChatAsync(BuildMessages(message, history), stream: false, userId, cancellationToken: CancellationToken.None);
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync());
         return ExtractAssistantContent(doc.RootElement);
     }
+
+    private static IReadOnlyList<ChatTurnDto> BuildMessages(string message, IReadOnlyList<ChatTurnDto>? history)
+        => history is { Count: > 0 } ? history : new[] { new ChatTurnDto("user", message) };
 
     /// <summary>
     /// POSTs to the OpenAI-compatible chat endpoint. The path is configurable because
     /// not every Hermes deployment exposes /chat/completions.
     /// </summary>
-    private async Task<HttpResponseMessage> PostChatAsync(string message, bool stream, string userId, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> PostChatAsync(IReadOnlyList<ChatTurnDto> messages, bool stream, string userId, CancellationToken cancellationToken)
     {
         var url = (_cfg["Hermes:Endpoint"] ?? string.Empty).TrimEnd('/') + ChatPath;
         var payload = new
         {
             model = _cfg["Hermes:Model"] ?? "hermes-agent",
-            messages = new[] { new { role = "user", content = message } },
+            messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
             stream
         };
         var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
@@ -53,8 +67,8 @@ public class HermesClient
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
 
         _logger?.LogInformation(
-            "Hermes chat request started: {Url} (stream={Stream}, user={UserId}, promptChars={Chars})",
-            url, stream, userId, message?.Length ?? 0);
+            "Hermes chat request started: {Url} (stream={Stream}, user={UserId}, turns={Turns}, promptChars={Chars})",
+            url, stream, userId, messages.Count, messages.Sum(m => m.Content?.Length ?? 0));
 
         HttpResponseMessage resp;
         try
@@ -125,9 +139,9 @@ public class HermesClient
             $"Unrecognised Hermes chat response shape: {Truncate(root.GetRawText(), 400)}");
     }
 
-    public async Task StreamChatAsync(string message, string userId, Func<string, Task> onDelta, CancellationToken cancellationToken)
+    public async Task StreamChatAsync(string message, string userId, Func<string, Task> onDelta, CancellationToken cancellationToken, IReadOnlyList<ChatTurnDto>? history = null)
     {
-        using var resp = await PostChatAsync(message, stream: true, userId, cancellationToken);
+        using var resp = await PostChatAsync(BuildMessages(message, history), stream: true, userId, cancellationToken);
         var deltaCount = 0;
         try
         {

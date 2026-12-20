@@ -14,7 +14,7 @@ Browser ──► Angular SPA ──► ASP.NET Core API ──► Hermes agent 
 | Area | What you get |
 |---|---|
 | Users | Register, log in, list, edit, delete (ASP.NET Identity + JWT bearer tokens) |
-| Chat | Streaming responses over SSE, with stage indicators and error reporting |
+| Chat | Streaming responses over SSE, per-user chat history in a left-hand panel, stage indicators and error reporting |
 | Schedules | Forward schedule requests to Hermes |
 | Settings | Point the app at any OpenAI-compatible endpoint, set the key |
 | Logs | Live tail of the server log in the browser, filterable by level or correlation id |
@@ -34,7 +34,7 @@ The steps below run everything on the local machine. For a containerised stack, 
 
 **1. Create the database tables**
 
-Run `db/01_identity_schema.sql` against your SQL Server instance. The connection string lives in `api/UserService/appsettings.json` under `ConnectionStrings:Default`.
+Run `db/01_identity_schema.sql`, `db/02_audit_schema.sql` and `db/03_chat_schema.sql` against your SQL Server instance. The connection string lives in `api/UserService/appsettings.json` under `ConnectionStrings:Default`. (An existing database only needs the new `03` script to enable chat history.)
 
 **2. Run the API**
 
@@ -162,10 +162,12 @@ Things worth knowing before you debug a cold container:
 - **Saving from the Settings page inside a container does not persist.** It writes
   `hermes-settings.json` to the container filesystem, which is thrown away on the next rebuild. Use
   `.env` instead, or mount a volume at `/app`.
-- **Schema comes from `db/`, not migrations.** The compose file mounts `db/01_identity_schema.sql`
-  and `db/02_audit_schema.sql` (plus a small `CREATE DATABASE` step) into
+- **Schema comes from `db/`, not migrations.** The compose file mounts `db/01_identity_schema.sql`,
+  `db/02_audit_schema.sql` and `db/03_chat_schema.sql` (plus a small `CREATE DATABASE` step) into
   `/docker-entrypoint-initdb.d`, which SQL Server runs **only when its data volume is empty**. To
-  rebuild the database from scratch: `docker compose down -v && docker compose up -d`.
+  rebuild the database from scratch: `docker compose down -v && docker compose up -d`. To add a new
+  script's tables to an existing volume instead, run that script once against the database (or
+  `docker compose exec mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -i ...`).
 - **Logs survive restarts** via the `api-logs` volume mounted at `/app/logs`, so the in-browser Logs
   page still works and shows history from previous runs.
 - **The API listens on plain HTTP**, intentionally: with no HTTPS port available the
@@ -184,7 +186,7 @@ real MCP `audit_search` using the key from `.env`.
 dotnet test api/Tests
 ```
 
-50 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
+56 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
 
 ## Security notes
 

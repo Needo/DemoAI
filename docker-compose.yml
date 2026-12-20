@@ -27,6 +27,7 @@ services:
       - ./docker/sql-init/00-create-database.sql:/docker-entrypoint-initdb.d/00-create-database.sql:ro
       - ./db/01_identity_schema.sql:/docker-entrypoint-initdb.d/01-identity.sql:ro
       - ./db/02_audit_schema.sql:/docker-entrypoint-initdb.d/02-audit.sql:ro
+      - ./db/03_chat_schema.sql:/docker-entrypoint-initdb.d/03-chat.sql:ro
     ports:
       - "1433:1433"        # delete this line to keep the database private to the network
     healthcheck:

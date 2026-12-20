@@ -421,6 +421,11 @@ public class RecordingHandler : HttpMessageHandler
         "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"stub-reply\"}}]}";
     public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
 
+    // When set, the response is text/event-stream carrying this body instead of the JSON
+    // reply, so the chat streaming path (SSE parsing, persistence of streamed turns) can be
+    // exercised end-to-end against the stub.
+    public string? ResponseSse { get; set; }
+
     protected override async System.Threading.Tasks.Task<System.Net.Http.HttpResponseMessage> SendAsync(
         System.Net.Http.HttpRequestMessage request, System.Threading.CancellationToken cancellationToken)
     {
@@ -429,10 +434,11 @@ public class RecordingHandler : HttpMessageHandler
             : string.Empty;
         Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, body));
 
-        return new System.Net.Http.HttpResponseMessage(Status)
-        {
-            Content = new StringContent(ResponseJson, System.Text.Encoding.UTF8, "application/json")
-        };
+        var content = ResponseSse is null
+            ? new StringContent(ResponseJson, System.Text.Encoding.UTF8, "application/json")
+            : new StringContent(ResponseSse, System.Text.Encoding.UTF8, "text/event-stream");
+
+        return new System.Net.Http.HttpResponseMessage(Status) { Content = content };
     }
 
     public record RecordedRequest(HttpMethod Method, Uri Uri, string Body);
