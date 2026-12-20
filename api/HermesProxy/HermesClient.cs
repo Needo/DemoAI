@@ -33,42 +33,42 @@ public class HermesClient
     }
     public static bool ValidateRefreshToken(string userId, string token) => Tokens.TryGetValue(userId,out var t)&&t==token;
     /// <summary>
-    /// Sends a chat turn. When the caller passes <paramref name="history"/> - the stored
-    /// session transcript ending with the current user message - it is forwarded verbatim so
-    /// Hermes keeps multi-turn context across page reloads. Without it the request is a
-    /// single user message, as before.
+    /// Sends a chat turn. When the caller passes <paramref name="sessionId"/>, it is sent as
+    /// the X-Hermes-Session-Id header: Hermes then loads that session's stored history itself
+    /// and appends this turn, so the request only ever carries the new user message.
+    /// (Hermes keeps conversation content in its own state.db - this app does not store it.)
     /// </summary>
-    public async Task<string> SendChatAsync(string message, string userId, IReadOnlyList<ChatTurnDto>? history = null)
+    public async Task<string> SendChatAsync(string message, string userId, string? sessionId = null)
     {
-        using var resp = await PostChatAsync(BuildMessages(message, history), stream: false, userId, cancellationToken: CancellationToken.None);
+        using var resp = await PostChatAsync(message, stream: false, userId, sessionId, cancellationToken: CancellationToken.None);
         using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync());
         return ExtractAssistantContent(doc.RootElement);
     }
-
-    private static IReadOnlyList<ChatTurnDto> BuildMessages(string message, IReadOnlyList<ChatTurnDto>? history)
-        => history is { Count: > 0 } ? history : new[] { new ChatTurnDto("user", message) };
 
     /// <summary>
     /// POSTs to the OpenAI-compatible chat endpoint. The path is configurable because
     /// not every Hermes deployment exposes /chat/completions.
     /// </summary>
-    private async Task<HttpResponseMessage> PostChatAsync(IReadOnlyList<ChatTurnDto> messages, bool stream, string userId, CancellationToken cancellationToken)
+    private async Task<HttpResponseMessage> PostChatAsync(string message, bool stream, string userId, string? hermesSessionId, CancellationToken cancellationToken)
     {
         var url = (_cfg["Hermes:Endpoint"] ?? string.Empty).TrimEnd('/') + ChatPath;
         var payload = new
         {
             model = _cfg["Hermes:Model"] ?? "hermes-agent",
-            messages = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
+            messages = new[] { new { role = "user", content = message } },
             stream
         };
         var req = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(payload) };
         var key = _cfg["Hermes:ApiKey"];
         if (!string.IsNullOrWhiteSpace(key))
             req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+        // Continues an existing Hermes conversation server-side; see SendChatAsync.
+        if (!string.IsNullOrWhiteSpace(hermesSessionId))
+            req.Headers.TryAddWithoutValidation("X-Hermes-Session-Id", hermesSessionId);
 
         _logger?.LogInformation(
-            "Hermes chat request started: {Url} (stream={Stream}, user={UserId}, turns={Turns}, promptChars={Chars})",
-            url, stream, userId, messages.Count, messages.Sum(m => m.Content?.Length ?? 0));
+            "Hermes chat request started: {Url} (stream={Stream}, user={UserId}, hermesSession={Session}, promptChars={Chars})",
+            url, stream, userId, hermesSessionId ?? "(none)", message?.Length ?? 0);
 
         HttpResponseMessage resp;
         try
@@ -106,6 +106,116 @@ public class HermesClient
     private string ChatPath => _cfg["Hermes:ChatPath"] ?? "/chat/completions";
 
     /// <summary>
+    /// Server root without the /v1 OpenAI-compatibility prefix, because Hermes' native
+    /// session endpoints live under /api/sessions/... on the same server.
+    /// </summary>
+    private string RootUrl
+    {
+        get
+        {
+            var ep = (_cfg["Hermes:Endpoint"] ?? string.Empty).TrimEnd('/');
+            return ep.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? ep[..^3] : ep;
+        }
+    }
+
+    /// <summary>
+    /// Reads a session's stored conversation from Hermes itself
+    /// (GET /api/sessions/{id}/messages). Throws HttpRequestException when Hermes is
+    /// unreachable or has no such endpoint, InvalidOperationException when the body shape
+    /// is unrecognised - the caller turns both into a user-facing error.
+    /// </summary>
+    public async Task<IReadOnlyList<ChatTurnDto>> GetSessionMessagesAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var url = RootUrl + "/api/sessions/" + Uri.EscapeDataString(sessionId) + "/messages";
+        var req = new HttpRequestMessage(HttpMethod.Get, url);
+        var key = _cfg["Hermes:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(key))
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+
+        _logger?.LogInformation("Hermes session history request started: {Url}", url);
+        using var resp = await _http.SendAsync(req, cancellationToken);
+        if (!resp.IsSuccessStatusCode)
+        {
+            var detail = SafeReadBody(resp);
+            _logger?.LogError(
+                "Hermes session history request failed: {Url} -> {Status} {Reason}. Response body: {Body}",
+                url, (int)resp.StatusCode, resp.ReasonPhrase, detail);
+            throw new HttpRequestException(
+                $"Hermes session history request to {url} failed with {(int)resp.StatusCode} {resp.ReasonPhrase}. {detail}");
+        }
+
+        using var doc = await JsonDocument.ParseAsync(await resp.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        return ExtractSessionMessages(doc.RootElement);
+    }
+
+    /// <summary>
+    /// Asks Hermes to forget a session (DELETE /api/sessions/{id}). A missing session on
+    /// the Hermes side counts as success; transport failures propagate to the caller,
+    /// which deletes its own index row either way.
+    /// </summary>
+    public async Task DeleteHermesSessionAsync(string sessionId, CancellationToken cancellationToken = default)
+    {
+        var url = RootUrl + "/api/sessions/" + Uri.EscapeDataString(sessionId);
+        var req = new HttpRequestMessage(HttpMethod.Delete, url);
+        var key = _cfg["Hermes:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(key))
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
+
+        _logger?.LogInformation("Hermes session delete request started: {Url}", url);
+        using var resp = await _http.SendAsync(req, cancellationToken);
+        if (!resp.IsSuccessStatusCode && resp.StatusCode != System.Net.HttpStatusCode.NotFound)
+        {
+            var detail = SafeReadBody(resp);
+            _logger?.LogError(
+                "Hermes session delete failed: {Url} -> {Status} {Reason}. Response body: {Body}",
+                url, (int)resp.StatusCode, resp.ReasonPhrase, detail);
+            throw new HttpRequestException(
+                $"Hermes session delete to {url} failed with {(int)resp.StatusCode} {resp.ReasonPhrase}. {detail}");
+        }
+    }
+
+    /// <summary>
+    /// Normalises a Hermes session-history body into plain turns. Accepts a bare array or
+    /// an object wrapping one under "messages"/"history", and both plain string content and
+    /// OpenAI-style content-part arrays. Public so the parsing contract can be unit-tested
+    /// directly against recorded Hermes payloads. System and tool turns are skipped - the
+    /// chat UI shows the user/assistant conversation.
+    /// </summary>
+    public static IReadOnlyList<ChatTurnDto> ExtractSessionMessages(JsonElement root)
+    {
+        JsonElement arr;
+        if (root.ValueKind == JsonValueKind.Array) arr = root;
+        else if (root.TryGetProperty("messages", out var m) && m.ValueKind == JsonValueKind.Array) arr = m;
+        else if (root.TryGetProperty("history", out var h) && h.ValueKind == JsonValueKind.Array) arr = h;
+        else throw new InvalidOperationException(
+            $"Unrecognised Hermes session-history shape: {Truncate(root.GetRawText(), 400)}");
+
+        var turns = new List<ChatTurnDto>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            var role = el.TryGetProperty("role", out var r) && r.ValueKind == JsonValueKind.String
+                ? r.GetString() ?? "user" : "user";
+            if (role is "system" or "tool") continue;
+
+            string? content = null;
+            if (el.TryGetProperty("content", out var c))
+            {
+                if (c.ValueKind == JsonValueKind.String) content = c.GetString();
+                else if (c.ValueKind == JsonValueKind.Array)
+                    // Content-part arrays: concatenate every text part.
+                    content = string.Concat(c.EnumerateArray()
+                        .Where(p => p.ValueKind == JsonValueKind.Object
+                            && p.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() == "text"
+                            && p.TryGetProperty("text", out var tx) && tx.ValueKind == JsonValueKind.String)
+                        .Select(p => p.GetProperty("text").GetString()));
+            }
+            if (!string.IsNullOrWhiteSpace(content)) turns.Add(new ChatTurnDto(role, content!));
+        }
+        return turns;
+    }
+
+    /// <summary>
     /// Pulls the assistant reply out of a chat-completion response, tolerating both the
     /// standard object shape and a bare JSON string body. Public so the parsing contract
     /// can be unit-tested directly against recorded Hermes payloads.
@@ -139,9 +249,9 @@ public class HermesClient
             $"Unrecognised Hermes chat response shape: {Truncate(root.GetRawText(), 400)}");
     }
 
-    public async Task StreamChatAsync(string message, string userId, Func<string, Task> onDelta, CancellationToken cancellationToken, IReadOnlyList<ChatTurnDto>? history = null)
+    public async Task StreamChatAsync(string message, string userId, Func<string, Task> onDelta, CancellationToken cancellationToken, string? sessionId = null)
     {
-        using var resp = await PostChatAsync(BuildMessages(message, history), stream: true, userId, cancellationToken);
+        using var resp = await PostChatAsync(message, stream: true, userId, sessionId, cancellationToken);
         var deltaCount = 0;
         try
         {

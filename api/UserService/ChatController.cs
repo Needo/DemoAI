@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Data.SqlClient;   // SqlException = "Invalid object name" when the chat tables are missing
+using Microsoft.Data.SqlClient;   // SqlException = "Invalid object name" when the ChatSessions table is missing
 using Microsoft.EntityFrameworkCore;
 
 [Authorize]
@@ -8,12 +8,10 @@ using Microsoft.EntityFrameworkCore;
 [Route("api/[controller]")]
 public class ChatController : ControllerBase
 {
-    // How much of the stored transcript is replayed to Hermes each turn. Hermes treats every
-    // request as stateless, so multi-turn context - including across a page reload - has to
-    // come from our own database; a whole long session per turn would burn tokens for little
-    // gain, so only the most recent window is sent.
-    private const int MaxContextMessages = 20;
-
+    // Conversation content is NOT stored in this database: each app session is also a Hermes
+    // session (its Guid goes out as the X-Hermes-Session-Id header), Hermes keeps the
+    // transcript in its own state.db, and the history endpoints below read it back from there.
+    // ChatSessions is only the per-user index Hermes cannot provide (which sessions, whose, titled what).
     private readonly HermesClient _hermes;
     private readonly ILogger<ChatController> _logger;
     private readonly AuditService _audit;
@@ -44,19 +42,40 @@ public class ChatController : ControllerBase
     }
 
     [HttpGet("sessions/{id:guid}/messages")]
-    public async Task<IActionResult> Messages(Guid id)
+    public async Task<IActionResult> Messages(Guid id, CancellationToken cancellationToken)
     {
         // Ownership is enforced here, not by guessing at ids: another user's session reads
-        // as 404, so the endpoint leaks nothing about which sessions exist.
+        // as 404, so the endpoint leaks nothing about which sessions exist. The transcript
+        // itself is then fetched from Hermes, which is the system of record for its content.
         var session = await _db.ChatSessions.FirstOrDefaultAsync(s => s.Id == id && s.UserId == UserId);
         if (session is null) return NotFound(new { error = "Chat session not found." });
 
-        var messages = await _db.ChatMessages
-            .Where(m => m.SessionId == id)
-            .OrderBy(m => m.Id)
-            .Select(m => new { m.Id, m.Role, m.Content, m.CreatedUtc })
-            .ToListAsync();
-        return Ok(new { session = new { session.Id, session.Title, session.CreatedUtc, session.UpdatedUtc }, messages });
+        try
+        {
+            var turns = await _hermes.GetSessionMessagesAsync(session.Id.ToString(), cancellationToken);
+            return Ok(new
+            {
+                session = new { session.Id, session.Title, session.CreatedUtc, session.UpdatedUtc },
+                messages = turns.Select(t => new { role = t.Role, content = t.Content })
+            });
+        }
+        catch (HttpRequestException ex)
+        {
+            // Hermes unreachable, endpoint missing on an older Hermes, or the session does
+            // not exist there anymore. The index row is kept either way; nothing to fix locally.
+            _logger.LogError(ex, "Could not read chat history from Hermes (session={SessionId})", id);
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                error = "Hermes could not return this session's history. Is its API server reachable, and does this Hermes version expose /api/sessions/{id}/messages?"
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Hermes answered, but in a shape we do not understand.
+            _logger.LogError(ex, "Unexpected Hermes session-history shape (session={SessionId})", id);
+            return StatusCode(StatusCodes.Status502BadGateway,
+                new { error = "Hermes returned an unexpected history response. Check the Logs page for details." });
+        }
     }
 
     [HttpDelete("sessions/{id:guid}")]
@@ -65,18 +84,30 @@ public class ChatController : ControllerBase
         var session = await _db.ChatSessions.FirstOrDefaultAsync(s => s.Id == id && s.UserId == UserId);
         if (session is null) return NotFound(new { error = "Chat session not found." });
 
-        // SQL Server has ON DELETE CASCADE, but deleting through EF only honours it when the
-        // rows are tracked, and the InMemory provider used by tests does not run SQL at all -
-        // so the messages go explicitly to keep behaviour identical everywhere.
-        var count = await _db.ChatMessages.Where(m => m.SessionId == id).CountAsync();
-        _db.ChatMessages.RemoveRange(_db.ChatMessages.Where(m => m.SessionId == id));
+        // Delete on the Hermes side first so its history is not orphaned when the index row
+        // disappears. If Hermes is unreachable the index row still goes - a "deleted" chat
+        // that reappears on refresh would be worse than history that lingers server-side.
+        var hermesDeleted = true;
+        try
+        {
+            await _hermes.DeleteHermesSessionAsync(session.Id.ToString());
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or TaskCanceledException)
+        {
+            hermesDeleted = false;
+            _logger.LogWarning(ex,
+                "Hermes could not delete session {SessionId}; removing it from the local index anyway.", id);
+        }
         _db.ChatSessions.Remove(session);
         await _db.SaveChangesAsync();
 
-        // Counts only: the session title is derived from message text and content never
-        // enters AuditEntries (see AuditTests.ChatTurn_RecordsSessionWithoutStoringContent).
+        // No message content in the audit row, as always (see
+        // AuditTests.ChatTurn_RecordsSessionWithoutStoringContent) - and none to count:
+        // the transcript was never in this database.
         await _audit.WriteAsync("chat", "delete-session", targetId: session.Id.ToString(),
-            details: $"Deleted chat session ({count} messages)");
+            details: hermesDeleted
+                ? "Deleted chat session (Hermes history removed)"
+                : "Deleted chat session (Hermes history removal failed)");
         return NoContent();
     }
 
@@ -89,15 +120,13 @@ public class ChatController : ControllerBase
         var (session, notFound) = await ResolveSessionAsync(dto.SessionId, dto.Message);
         if (notFound) return NotFound(new { error = "Chat session not found." });
 
-        var persisted = session is not null && await PersistTurnAsync(session, "user", dto.Message, cancellationToken);
-        var history = persisted ? await BuildHistoryAsync(session!.Id) : null;
-
         try
         {
-            var reply = await _hermes.SendChatAsync(dto.Message, userId, history);
-            if (persisted) await PersistTurnAsync(session!, "assistant", reply, cancellationToken);
+            // Only the new message travels to Hermes; the session header makes Hermes itself
+            // responsible for the multi-turn context.
+            var reply = await _hermes.SendChatAsync(dto.Message, userId, HermesSessionId(session));
             // Only the fact of the turn is audited, never the message or the reply: the
-            // conversation lives in ChatSessions/ChatMessages, and AuditEntries stays
+            // conversation lives in Hermes' session storage, and AuditEntries stays
             // content-free so the audit table never becomes a second copy to protect.
             await _audit.WriteAsync("chat", "send", targetId: userId,
                 details: $"Chat turn completed ({dto.Message?.Length ?? 0} chars)");
@@ -139,34 +168,30 @@ public class ChatController : ControllerBase
         Response.Headers.ContentType = "text/event-stream";
         Response.Headers.CacheControl = "no-cache";
 
-        // Persist the user message first, then tell the client which session it landed in
-        // (new session ids arrive here; existing ones echo back so the client stays in sync).
-        var persisted = session is not null && await PersistTurnAsync(session, "user", dto.Message, cancellationToken);
-        if (persisted)
+        // Tell the client which session this turn belongs to (new session ids arrive here;
+        // existing ones echo back so the client stays in sync).
+        var hermesSessionId = HermesSessionId(session);
+        if (hermesSessionId is not null)
         {
             await Response.WriteAsync($"event: session\ndata: \"{session!.Id}\"\n\n", cancellationToken);
             await Response.Body.FlushAsync(cancellationToken);
         }
-        var history = persisted ? await BuildHistoryAsync(session!.Id) : null;
 
         await Response.WriteAsync("event: stage\ndata: thinking\n\n", cancellationToken);
         await Response.Body.FlushAsync(cancellationToken);
 
-        // Counted for the audit row (chunk stats) and collected for the transcript. The
-        // builder only ever holds one reply, which is bounded by what Hermes streams out.
+        // Chunks are counted for the audit row only - nothing is buffered, because Hermes
+        // is the one storing the conversation.
         var deltas = 0;
-        var reply = new System.Text.StringBuilder();
         try
         {
             await _hermes.StreamChatAsync(dto.Message, userId, async delta =>
             {
                 deltas++;
-                reply.Append(delta);
                 var json = System.Text.Json.JsonSerializer.Serialize(delta);
                 await Response.WriteAsync($"event: delta\ndata: {json}\n\n", cancellationToken);
                 await Response.Body.FlushAsync(cancellationToken);
-            }, cancellationToken, history);
-            if (persisted) await PersistTurnAsync(session!, "assistant", reply.ToString(), cancellationToken);
+            }, cancellationToken, hermesSessionId);
             await Response.WriteAsync("event: stage\ndata: complete\n\n", cancellationToken);
             await _audit.WriteAsync("chat", "stream", targetId: userId,
                 details: $"Streamed chat turn ({deltas} chunks, {dto.Message?.Length ?? 0} chars)");
@@ -174,11 +199,10 @@ public class ChatController : ControllerBase
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("Chat stream cancelled by client (user={UserId})", userId);
-            // Keep whatever arrived: the transcript should match what the user actually saw.
-            if (persisted && reply.Length > 0)
-                await PersistTurnAsync(session!, "assistant", reply.ToString(), CancellationToken.None);
+            // Nothing to salvage locally: whatever Hermes delivered before the hang-up is
+            // already part of its own session record.
             // A client hanging up is normal usage, but it is still a completed session event,
-            // so it is recorded - partial turns matter when reconstructing what happened.
+            // so it is recorded.
             await _audit.WriteAsync("chat", "stream-cancelled", targetId: userId,
                 details: $"Stream cancelled after {deltas} chunks");
         }
@@ -188,8 +212,6 @@ public class ChatController : ControllerBase
             // showed a generic network error with nothing to diagnose. Headers are already
             // sent, so we report the failure inside the SSE stream instead of via status code.
             _logger.LogError(ex, "Chat stream failed (user={UserId})", userId);
-            if (persisted && reply.Length > 0)
-                await PersistTurnAsync(session!, "assistant", reply.ToString(), CancellationToken.None);
             await _audit.WriteAsync("chat", "stream-failed", targetId: userId, details: ex.Message);
             var detail = System.Text.Json.JsonSerializer.Serialize(ex.Message);
             await Response.WriteAsync($"event: error\ndata: {detail}\n\n", cancellationToken);
@@ -199,10 +221,10 @@ public class ChatController : ControllerBase
     // ---- session helpers -----------------------------------------------------------------
 
     /// <summary>
-    /// Loads (owned) or creates the session for this turn. A null session with notFound=true
-    /// means the client named a session it does not own. A non-null session whose save failed
-    /// is still usable for the turn itself - chat keeps working, history stays empty until
-    /// db/03_chat_schema.sql has been applied.
+    /// Loads (owned) or creates the session index row for this turn. A null session with
+    /// notFound=true means the client named a session it does not own. A non-null session
+    /// whose save failed is still returned for the turn itself - chat keeps working, the
+    /// history panel stays empty until db/03_chat_schema.sql has been applied.
     /// </summary>
     private async Task<(ChatSession? Session, bool NotFound)> ResolveSessionAsync(Guid? sessionId, string? message)
     {
@@ -224,8 +246,9 @@ public class ChatController : ControllerBase
             catch (Exception ex) when (ex is DbUpdateException or SqlException)
             {
                 _logger.LogWarning(ex,
-                    "Chat session could not be stored (is db/03_chat_schema.sql applied to the database?). Continuing without history.");
+                    "Chat session could not be stored (is db/03_chat_schema.sql applied to the database?). Continuing without a persistent session.");
                 _db.ChangeTracker.Clear();
+                return (null, false); // no index row -> HermesSessionId() below yields null: stateless single turns
             }
             return (s, false);
         }
@@ -243,47 +266,16 @@ public class ChatController : ControllerBase
         return existing is null ? (null, true) : (existing, false);
     }
 
-    private async Task<bool> PersistTurnAsync(ChatSession session, string role, string? content, CancellationToken cancellationToken)
-    {
-        _db.ChatMessages.Add(new ChatMessage
-        {
-            SessionId = session.Id,
-            Role = role,
-            Content = content ?? string.Empty,
-            CreatedUtc = DateTime.UtcNow
-        });
-        session.UpdatedUtc = DateTime.UtcNow;
-        try
-        {
-            await _db.SaveChangesAsync(cancellationToken);
-            return true;
-        }
-        catch (Exception ex) when (ex is DbUpdateException or SqlException)
-        {
-            _logger.LogWarning(ex,
-                "Chat message could not be stored (role={Role}, session={SessionId}). Is db/03_chat_schema.sql applied?",
-                role, session.Id);
-            // Drop the failed entity; leaving it tracked would make every later save retry it.
-            _db.ChangeTracker.Clear();
-            return false;
-        }
-    }
-
-    private async Task<IReadOnlyList<ChatTurnDto>> BuildHistoryAsync(Guid sessionId)
-    {
-        // Newest N rows, then reversed to chronological order: the freshest context matters
-        // most, but the request to Hermes has to read oldest-first.
-        var rows = await _db.ChatMessages
-            .Where(m => m.SessionId == sessionId)
-            .OrderByDescending(m => m.Id)
-            .Take(MaxContextMessages)
-            .ToListAsync();
-        rows.Reverse();
-        return rows.Select(m => new ChatTurnDto(m.Role, m.Content)).ToList();
-    }
+    /// <summary>
+    /// The Guid that identifies this app session doubles as the Hermes session id; null when
+    /// the index row is unavailable (schema not applied), which degrades to stateless turns.
+    /// </summary>
+    private static string? HermesSessionId(ChatSession? session)
+        => session is null ? null : session.Id.ToString();
 
     // Session titles come from the first message so the panel is recognisable without a
     // rename UI; newlines collapse and the title is capped so the sidebar stays readable.
+    // Hermes does not store a per-session title, so this column is the panel's label.
     private static string TitleFrom(string? message)
     {
         var t = System.Text.RegularExpressions.Regex.Replace(message ?? string.Empty, @"\s+", " ").Trim();

@@ -14,10 +14,17 @@ Browser ──► Angular SPA ──► ASP.NET Core API ──► Hermes agent 
 | Area | What you get |
 |---|---|
 | Users | Register, log in, list, edit, delete (ASP.NET Identity + JWT bearer tokens) |
-| Chat | Streaming responses over SSE, per-user chat history in a left-hand panel, stage indicators and error reporting |
+| Chat | Streaming responses over SSE, per-user chat history in a left-hand panel — the conversation itself is stored by Hermes (sessions via `X-Hermes-Session-Id`), this app keeps only a lightweight session index |
 | Schedules | Forward schedule requests to Hermes |
 | Settings | Point the app at any OpenAI-compatible endpoint, set the key |
 | Logs | Live tail of the server log in the browser, filterable by level or correlation id |
+
+Chat history storage lives on the Hermes side: every app chat session is also a Hermes session (the
+same Guid travels as the `X-Hermes-Session-Id` header, so Hermes loads and appends the conversation
+itself), and the history panel reads transcripts back through Hermes' `GET /api/sessions/{id}/messages`.
+The SQL database only keeps the thin `ChatSessions` index - sessions, titles and owners - because Hermes
+has no concept of this app's users. Deleting a chat deletes the Hermes session too. On a Hermes build
+without the session endpoints, chat still works; opening an old chat's history shows a 502 error instead.
 
 ## Prerequisites
 
@@ -34,7 +41,7 @@ The steps below run everything on the local machine. For a containerised stack, 
 
 **1. Create the database tables**
 
-Run `db/01_identity_schema.sql`, `db/02_audit_schema.sql` and `db/03_chat_schema.sql` against your SQL Server instance. The connection string lives in `api/UserService/appsettings.json` under `ConnectionStrings:Default`. (An existing database only needs the new `03` script to enable chat history.)
+Run `db/01_identity_schema.sql`, `db/02_audit_schema.sql` and `db/03_chat_schema.sql` against your SQL Server instance. The connection string lives in `api/UserService/appsettings.json` under `ConnectionStrings:Default`. (An existing database only needs the new `03` script to enable chat history; it also drops the old `ChatMessages` table — message content now lives in Hermes' own session storage, not in this database.)
 
 **2. Run the API**
 
@@ -186,7 +193,7 @@ real MCP `audit_search` using the key from `.env`.
 dotnet test api/Tests
 ```
 
-56 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
+67 tests run against an in-memory store with a stubbed HTTP client, so no database or Hermes instance is needed.
 
 ## Security notes
 

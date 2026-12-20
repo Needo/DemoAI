@@ -404,6 +404,93 @@ public class HermesClientTests
         Assert.False(HermesClient.ValidateRefreshToken(userId, "token-a"));
     }
 
+    // ---- session continuity: the conversation lives on the Hermes side -------------------
+
+    [Fact]
+    public async Task SendChatAsync_WithSessionId_SendsHeader_AndOnlyTheCurrentMessage()
+    {
+        var handler = new RecordingHandler { ResponseJson = OpenAiReply("ok") };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await client.SendChatAsync("second question", "user-42", "2026-12-20-session-1");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal("2026-12-20-session-1", req.Headers["X-Hermes-Session-Id"]);
+        var payload = JsonSerializer.Deserialize<ChatPayload>(req.Body,
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        // Hermes loads the stored history itself - the request only carries the new turn.
+        Assert.Single(payload!.Messages);
+        Assert.Equal("second question", payload.Messages[0].Content);
+    }
+
+    [Fact]
+    public async Task SendChatAsync_WithoutSessionId_SendsNoSessionHeader()
+    {
+        var handler = new RecordingHandler { ResponseJson = OpenAiReply("ok") };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await client.SendChatAsync("one-off", "user-42");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.False(req.Headers.ContainsKey("X-Hermes-Session-Id"));
+    }
+
+    [Fact]
+    public async Task GetSessionMessagesAsync_UsesApiSessionsPathUnderServerRoot()
+    {
+        // /api/sessions is a native Hermes route, not under the /v1 OpenAI prefix.
+        var handler = new RecordingHandler
+        {
+            ResponseJson = "{\"messages\":[" +
+                "{\"role\":\"user\",\"content\":\"first question\"}," +
+                "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"part1 part2\"}]}" +
+                "]}"
+        };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        var turns = await client.GetSessionMessagesAsync("sess-9");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("https://hermes.test/api/sessions/sess-9/messages", req.Uri.ToString());
+        Assert.Equal(new[] { "user", "assistant" }, turns.Select(t => t.Role));
+        Assert.Equal(new[] { "first question", "part1 part2" }, turns.Select(t => t.Content));
+    }
+
+    [Fact]
+    public async Task GetSessionMessagesAsync_ThrowsOnNonSuccessStatus()
+    {
+        var handler = new RecordingHandler { Status = System.Net.HttpStatusCode.NotFound };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetSessionMessagesAsync("missing"));
+    }
+
+    [Fact]
+    public async Task DeleteHermesSessionAsync_UsesDeleteVerb_AndToleratesNotFound()
+    {
+        var handler = new RecordingHandler { Status = System.Net.HttpStatusCode.NotFound };
+        var client = new HermesClient(new HttpClient(handler), Config("https://hermes.test/v1"));
+
+        await client.DeleteHermesSessionAsync("gone-already");
+
+        var req = Assert.Single(handler.Requests);
+        Assert.Equal(HttpMethod.Delete, req.Method);
+        Assert.Equal("https://hermes.test/api/sessions/gone-already", req.Uri.ToString());
+    }
+
+    [Theory]
+    [InlineData("[{\"role\":\"user\",\"content\":\"q\"}]", 1)]                          // bare array
+    [InlineData("{\"messages\":[{\"role\":\"user\",\"content\":\"q\"}]}", 1)]           // messages wrapper
+    [InlineData("{\"history\":[{\"role\":\"user\",\"content\":\"q\"}]}", 1)]            // history wrapper
+    [InlineData("{\"messages\":[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"tool\",\"content\":\"out\"},{\"role\":\"user\",\"content\":\"q\"}]}", 1)] // system/tool filtered
+    [InlineData("{\"messages\":[{\"role\":\"assistant\"}]}", 0)]                        // contentless turn skipped
+    public void ExtractSessionMessages_HandlesKnownShapes(string json, int expectedTurns)
+    {
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal(expectedTurns, HermesClient.ExtractSessionMessages(doc.RootElement).Count);
+    }
+
     private record ChatPayload(string Model, ChatMessage[] Messages);
     private record ChatMessage(string Role, string Content);
     private record SchedulePayload(ScheduleDto Dto, string UserId);
@@ -422,7 +509,7 @@ public class RecordingHandler : HttpMessageHandler
     public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
 
     // When set, the response is text/event-stream carrying this body instead of the JSON
-    // reply, so the chat streaming path (SSE parsing, persistence of streamed turns) can be
+    // reply, so the chat streaming path (SSE parsing, session announcement) can be
     // exercised end-to-end against the stub.
     public string? ResponseSse { get; set; }
 
@@ -432,7 +519,11 @@ public class RecordingHandler : HttpMessageHandler
         var body = request.Content != null
             ? await request.Content.ReadAsStringAsync(cancellationToken)
             : string.Empty;
-        Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, body));
+        // Headers are recorded too, so tests can assert the session-continuity header
+        // (X-Hermes-Session-Id) that tells Hermes to carry the conversation itself.
+        var headers = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+        foreach (var h in request.Headers) headers[h.Key] = string.Join(",", h.Value);
+        Requests.Add(new RecordedRequest(request.Method, request.RequestUri!, body, headers));
 
         var content = ResponseSse is null
             ? new StringContent(ResponseJson, System.Text.Encoding.UTF8, "application/json")
@@ -441,5 +532,9 @@ public class RecordingHandler : HttpMessageHandler
         return new System.Net.Http.HttpResponseMessage(Status) { Content = content };
     }
 
-    public record RecordedRequest(HttpMethod Method, Uri Uri, string Body);
+    public record RecordedRequest(
+        HttpMethod Method,
+        Uri Uri,
+        string Body,
+        System.Collections.Generic.IReadOnlyDictionary<string, string> Headers);
 }

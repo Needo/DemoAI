@@ -1,14 +1,15 @@
--- Chat history tables for DemoAI.
+-- Chat session index for DemoAI.
 -- Idempotent: safe to re-run. Apply after db/01_identity_schema.sql and db/02_audit_schema.sql.
 --
 -- The app has no EF migrations - tables are created by these scripts - so this file is the
--- schema of record for ChatSessions/ChatMessages and must stay in step with
--- ApplicationDbContext.cs.
+-- schema of record for ChatSessions and must stay in step with ApplicationDbContext.cs.
 --
--- This is a deliberate policy change: chat CONTENT used to live only in the Hermes agent, and
--- the audit trail recorded only that a turn happened. The left-side chat-history panel needs
--- per-user sessions in our own database, so content is stored here - in dedicated tables, NOT
--- in AuditEntries, which must stay content-free (see AuditTests.ChatTurn_RecordsSessionWithoutStoringContent).
+-- Storage policy: the conversation CONTENT lives in Hermes' own session storage (state.db),
+-- not here. Each ChatSessions.Id is sent to Hermes as the X-Hermes-Session-Id header, Hermes
+-- keeps and fills the history server-side, and the UI reads it back through the Hermes API
+-- (GET /api/sessions/{id}/messages proxied by ChatController). This table is only the
+-- per-user index Hermes cannot provide: which sessions exist, their titles and owners.
+-- AuditEntries stay content-free as always (AuditTests.ChatTurn_RecordsSessionWithoutStoringContent).
 USE [DemoAI];
 GO
 
@@ -29,20 +30,10 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ChatSessions_UserId_U
     CREATE INDEX IX_ChatSessions_UserId_UpdatedUtc ON dbo.ChatSessions (UserId, UpdatedUtc DESC);
 GO
 
-IF OBJECT_ID(N'dbo.ChatMessages') IS NULL
-CREATE TABLE dbo.ChatMessages (
-    Id         bigint IDENTITY(1,1) NOT NULL,
-    SessionId  uniqueidentifier     NOT NULL,
-    Role       nvarchar(20)         NOT NULL,   -- 'user' | 'assistant'
-    Content    nvarchar(max)        NOT NULL,
-    CreatedUtc datetime2(7)         NOT NULL,
-    CONSTRAINT PK_ChatMessages PRIMARY KEY (Id),
-    CONSTRAINT FK_ChatMessages_ChatSessions FOREIGN KEY (SessionId)
-        REFERENCES dbo.ChatSessions (Id) ON DELETE CASCADE
-);
-GO
-
--- Messages are always read per session in insertion order.
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ChatMessages_SessionId_Id' AND object_id = OBJECT_ID(N'dbo.ChatMessages'))
-    CREATE INDEX IX_ChatMessages_SessionId_Id ON dbo.ChatMessages (SessionId, Id);
+-- An earlier build of this feature copied message content into ChatMessages. That content is
+-- now stored by Hermes instead, so the table is dropped on upgrade. Sessions created by that
+-- build keep working: the same Guid is still the Hermes session id, and Hermes has been
+-- recording its own copy of every turn all along.
+IF OBJECT_ID(N'dbo.ChatMessages') IS NOT NULL
+    DROP TABLE dbo.ChatMessages;
 GO
