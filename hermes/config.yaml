@@ -1,0 +1,44 @@
+# Hermes Agent -> DemoAPI MCP bridge.
+#
+# This is a SNIPPET, not a whole config file. Merge the `mcp_servers:` block below into
+# ~/.hermes/config.yaml on the machine that runs Hermes. If that file already has an
+# `mcp_servers:` key, add the `demoapi:` entry under it rather than pasting a second key.
+#
+# Before restarting Hermes:
+#   1. Replace DEMOAPI-HOST with the IP or hostname of the machine running the DemoAPI
+#      API, as reachable FROM the Hermes machine (ping it, or `curl http://DEMOAPI-HOST:5080/swagger`).
+#   2. Put the shared secret in ~/.hermes/.env as DEMOAPI_SERVICE_KEY=... - the same value
+#      that lives in api/UserService/hermes-settings.json (key "serviceKey") on the API
+#      machine. It is deliberately NOT written in this file, so the config can be committed.
+#      Hermes fails closed if the variable is unset: the server shows as not connected
+#      instead of sending the literal "${DEMOAPI_SERVICE_KEY}" and getting a 401.
+#   3. The API must be listening on plain HTTP reachable from this machine, e.g.
+#      dotnet run --urls http://0.0.0.0:5080     (see hermes/README.md for why not https)
+
+mcp_servers:
+  demoapi:
+    url: "http://DEMOAPI-HOST:5080/mcp"
+    headers:
+      X-Service-Key: "${DEMOAPI_SERVICE_KEY}"
+
+    enabled: true
+    connect_timeout: 30
+    timeout: 60
+
+    # The .NET MCP server in UserService speaks the ordinary `initialize` handshake; it has
+    # no 2026-07-28 `server/discover` endpoint. `legacy` skips that probe and goes straight
+    # to the handshake the server actually implements. `auto` (the default) also works, but
+    # only after the discover probe fails and falls back.
+    protocol: legacy
+
+    # Smallest useful surface: the API exposes exactly two read-only audit tools, so the
+    # allowlist is a no-op today but makes the intent explicit and keeps the tool list
+    # stable if more tools are added server-side later.
+    tools:
+      include: [audit_search, audit_categories]
+      resources: false
+      prompts: false
+
+    # Read-only tools, but the server does not declare readOnlyHint, so keep the trust tier
+    # at the default `full` (an unannotated call that hits an expired session is not
+    # auto-replayed; audit_search is a read, so re-asking is safe).

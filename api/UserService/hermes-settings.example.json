@@ -1,0 +1,7 @@
+{
+  "_comment": "Template for api/UserService/hermes-settings.json - the real file is git-ignored and holds live secrets, so it is never committed. Create it next to Program.cs on the machine that runs the API. Program.cs reads it at startup: endpoint/apiKey override Hermes:* and serviceKey becomes ServiceKey:Key, which is what switches /mcp on. The SERVICE_KEY environment variable overrides serviceKey. Restart the API after editing. The Settings page rewrites endpoint/apiKey in this file, and merges rather than replaces, so a hand-added serviceKey survives a Settings save.",
+
+  "endpoint": "http://127.0.0.1:8642/v1",
+  "apiKey": "",
+  "serviceKey": "<generate one and give the identical value to Hermes: see hermes/README.md>"
+}
