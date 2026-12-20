@@ -1,0 +1,32 @@
+# syntax=docker/dockerfile:1
+# DemoAI web client (Angular 17 SPA). Build context is the repository ROOT:
+#
+#   docker build -f docker/Dockerfile.client -t demoai-client .
+#
+# The SPA calls relative URLs (/api/...), so it needs a reverse proxy in front of it in
+# production - that is what nginx does here, replacing proxy.conf.json from `ng serve`.
+
+# --- build ------------------------------------------------------------------
+# Node 20 LTS: Angular 17 is tested against 18/20. The lockfile is npm v3, so npm ci works.
+FROM node:20-bookworm-slim AS build
+WORKDIR /src/client
+
+# package files first, so the dependency layer survives any source-only change.
+COPY client/package.json client/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY client/ ./
+# defaultConfiguration in angular.json is "production", so this is an optimised build.
+# Output lands in dist/client/browser (the :application builder puts the app in a subfolder).
+RUN npm run build
+
+# --- runtime ----------------------------------------------------------------
+FROM nginx:1.27-alpine AS runtime
+
+COPY docker/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /src/client/dist/client/browser /usr/share/nginx/html
+
+EXPOSE 80
+
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 --start-period=10s \
+    CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1

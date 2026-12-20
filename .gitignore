@@ -40,6 +40,10 @@ benchmarkdotnet-artifacts/
 # Hermes settings (contains API key)
 hermes-settings.json
 
+# docker compose secrets (MSSQL_SA_PASSWORD, JWT_KEY, SERVICE_KEY, HERMES_API_KEY)
+.env
+!.env.example
+
 # Diagnostic log files from the JWT debugging session
 diag-*.txt
 

@@ -1,0 +1,40 @@
+# Build-context exclusions. docker build does NOT read .gitignore, so anything that must stay
+# out of an image (secrets, build residue, node_modules) has to be listed here as well.
+
+# --- Live secrets: never bake these into an image ---
+# hermes-settings.json holds the Hermes API key AND the MCP service key. In the container those
+# come from environment variables (Hermes__Endpoint, Hermes__ApiKey, SERVICE_KEY) instead, which
+# only works while this file is absent from the image: Program.cs applies the file ON TOP of the
+# environment for endpoint/apiKey.
+**/hermes-settings.json
+.env
+**/.env
+!**/.env.example
+
+# --- Build residue: makes the context (and therefore every layer) far smaller ---
+# Both spellings on purpose: .dockerignore pattern matching around trailing separators is not
+# something to bet a bloated image on.
+**/bin
+**/bin/
+**/obj
+**/obj/
+**/node_modules
+**/node_modules/
+client/dist
+client/dist/
+client/.angular
+client/.angular/
+**/.vs
+**/.vs/
+**/.vscode
+**/.vscode/
+**/*.user
+
+# --- Not needed to build either image ---
+api/Tests/
+logs/
+**/Logs/
+*.log
+smoke-out.txt
+.git/
+.vs/

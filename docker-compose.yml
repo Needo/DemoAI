@@ -1,0 +1,98 @@
+# DemoAI stack: SQL Server + ASP.NET Core API + Angular client.
+#
+#   copy .env.example .env      (fill in the three secrets), then
+#   docker compose up -d --build
+#
+#   client : http://localhost:8081     (the app; proxies /api to the API)
+#   API    : http://localhost:8080     (Swagger at /swagger, MCP for Hermes at /mcp)
+#   SQL    : localhost:1433            (published below - delete that mapping to keep the database
+#                                       inside the compose network only)
+#
+# Every secret comes from .env; nothing sensitive is baked into an image.
+
+name: demoai
+
+services:
+  # --- database ---------------------------------------------------------------
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD in .env}
+      MSSQL_PID: Developer   # Developer edition: fine for this demo, not for production - switch to Express/Standard there
+    volumes:
+      - mssql-data:/var/opt/mssql
+      # First start only (empty data volume): create the database, then apply the repo's own
+      # schema scripts rather than a copy of them, so db/ remains the schema of record.
+      - ./docker/sql-init/00-create-database.sql:/docker-entrypoint-initdb.d/00-create-database.sql:ro
+      - ./db/01_identity_schema.sql:/docker-entrypoint-initdb.d/01-identity.sql:ro
+      - ./db/02_audit_schema.sql:/docker-entrypoint-initdb.d/02-audit.sql:ro
+    ports:
+      - "1433:1433"        # delete this line to keep the database private to the network
+    healthcheck:
+      # The API will not start until the schema scripts have run, which is what makes
+      # depends_on: service_healthy below worth having. -C trusts the self-signed cert.
+      # mssql-tools18 is the path in current 2022-latest images; the second path is the older one.
+      test: >
+        /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" ||
+        /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 40s
+    restart: unless-stopped
+
+  # --- API --------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    depends_on:
+      mssql:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      # Underscores are the container-world spelling of the config path ConnectionStrings:Default.
+      ConnectionStrings__Default: "Server=mssql;Database=DemoAI;User Id=sa;Password=${MSSQL_SA_PASSWORD};TrustServerCertificate=True;"
+      # Program.cs resolves JWT_KEY before Jwt:Key, so the signing key committed in
+      # appsettings.json is simply not used here.
+      JWT_KEY: ${JWT_KEY:?Set JWT_KEY in .env (at least 32 characters)}
+      # This is what switches /mcp on: with SERVICE_KEY unset, the MCP endpoint answers 401 to
+      # everything. Give the identical value to Hermes as DEMOAPI_SERVICE_KEY.
+      SERVICE_KEY: ${SERVICE_KEY:?Set SERVICE_KEY in .env (the MCP credential for Hermes)}
+      # Where the API sends chat and schedule requests. Use the Hermes machine's address as seen
+      # FROM INSIDE the container; if Hermes runs on the Docker host itself, the
+      # host.docker.internal alias below resolves it.
+      Hermes__Endpoint: ${HERMES_ENDPOINT:-http://host.docker.internal:8642/v1}
+      Hermes__ApiKey: ${HERMES_API_KEY:-}
+      # Hermes may live on this same machine outside Docker (WSL2/Linux need the extra_hosts
+      # entry; Docker Desktop resolves it already).
+      Hermes__Model: ${HERMES_MODEL:-hermes-agent}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # Published, not just internal: this is the port Hermes connects to for /mcp, and the one
+      # scripts/check-mcp.ps1 probes.
+      - "8080:8080"
+    volumes:
+      # Program.cs writes logs/demoai-YYYYMMDD.log here and the Logs page tails the same files,
+      # so a named volume keeps the log history (and the Logs page) across restarts.
+      - api-logs:/app/logs
+    restart: unless-stopped
+
+  # --- web client -------------------------------------------------------------
+  client:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.client
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "8081:80"
+    restart: unless-stopped
+
+volumes:
+  mssql-data:
+  api-logs:
