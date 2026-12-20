@@ -4,20 +4,25 @@
 # ~/.hermes/config.yaml on the machine that runs Hermes. If that file already has an
 # `mcp_servers:` key, add the `demoapi:` entry under it rather than pasting a second key.
 #
-# Before restarting Hermes:
-#   1. Replace DEMOAPI-HOST with the IP or hostname of the machine running the DemoAPI
-#      API, as reachable FROM the Hermes machine (ping it, or `curl http://DEMOAPI-HOST:5080/swagger`).
-#   2. Put the shared secret in ~/.hermes/.env as DEMOAPI_SERVICE_KEY=... - the same value
-#      that lives in api/UserService/hermes-settings.json (key "serviceKey") on the API
-#      machine. It is deliberately NOT written in this file, so the config can be committed.
-#      Hermes fails closed if the variable is unset: the server shows as not connected
-#      instead of sending the literal "${DEMOAPI_SERVICE_KEY}" and getting a 401.
-#   3. The API must be listening on plain HTTP reachable from this machine, e.g.
-#      dotnet run --urls http://0.0.0.0:5080     (see hermes/README.md for why not https)
+# As of 2026-12-20 the DemoAPI app is deployed on the SAME host as Hermes (verified from the
+# host's ~/.hermes/config.yaml + .env + the app's hermes-settings.json: the API targets the
+# local Hermes API server on 127.0.0.1:8642, API_SERVER_ENABLED=true, and DEMOAPI_SERVICE_KEY
+# in ~/.hermes/.env matches the app's serviceKey). So the URL below is loopback, not a LAN
+# address. Set the port to whatever the deployed API actually listens on:
+#   - plain "dotnet run --urls http://0.0.0.0:5080"  -> 5080 (the layout this repo documents)
+#   - docker compose                                  -> 8080 (use http://127.0.0.1:8080/mcp)
+#   - bare binary with no --urls                      -> 5000
+# Probe it first (no Hermes needed):  .\scripts\check-mcp.ps1 -BaseUrl http://127.0.0.1:<port>
+#
+# Verified on 2026-12-20: ~/.hermes/.env on the host ALREADY contains DEMOAPI_SERVICE_KEY with
+# the matching value, so only the block below is missing from ~/.hermes/config.yaml. The
+# ${DEMOAPI_SERVICE_KEY} reference resolves from ~/.hermes/.env (see the Hermes MCP config
+# reference); if it were unset Hermes fails closed and names the variable instead of sending
+# the literal placeholder and taking a 401.
 
 mcp_servers:
   demoapi:
-    url: "http://DEMOAPI-HOST:5080/mcp"
+    url: "http://127.0.0.1:5080/mcp"
     headers:
       X-Service-Key: "${DEMOAPI_SERVICE_KEY}"
 

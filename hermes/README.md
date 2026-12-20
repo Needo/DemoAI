@@ -1,7 +1,9 @@
 # Pointing Hermes at the DemoAPI MCP server
 
-Hermes runs on a different machine, so this is written as instructions to carry over there —
-nothing here needs to run on the API machine except the optional probe in step 3.
+As of 2026-12-20 the DemoAPI app and Hermes run on the **same host** (verified from that host's
+`~/.hermes/config.yaml`, `~/.hermes/.env` and the app's `hermes-settings.json`), so everything
+below uses loopback addresses. The older two-machine layout is still supported — just replace
+`127.0.0.1` with the API machine's LAN address and keep the firewall rule.
 
 The API side is already finished: `/mcp` exposes two read-only tools (`audit_search`,
 `audit_categories`) over streamable HTTP, plus legacy SSE at `/sse` + `/message`, and requires a
@@ -9,9 +11,9 @@ shared service key (`X-Service-Key` header, or `Authorization: Bearer <key>`). A
 open `/mcp`, and the service key cannot open the normal API.
 
 ```
-Hermes (machine B)  ──MCP──►  http://<API host>:5080/mcp   (machine A)
-     ▲                              │
-     └── chat/schedules ────────────┘   DemoAPI ──► SQL Server
+Hermes ──MCP──►  http://127.0.0.1:5080/mcp   (DemoAPI, same host)
+   ▲                     │
+   └── /v1 on :8642 ─────┘   DemoAPI ──► SQL Server
 ```
 
 ## 1. API side — already done, just confirm
@@ -35,19 +37,25 @@ everything, which is the "feature off" state.
 Saving the Settings page in the UI rewrites `endpoint`/`apiKey` in that file and **merges**, so
 the `serviceKey` line survives.
 
-## 2. Make the API reachable over plain HTTP from the Hermes machine
+Verified on the deployed host 2026-12-20: `hermes-settings.json` `ApiKey` equals Hermes'
+`API_SERVER_KEY`, `serviceKey` equals Hermes' `DEMOAPI_SERVICE_KEY`, and `Endpoint`
+`http://127.0.0.1:8642/v1` matches Hermes' API server (`API_SERVER_ENABLED=true`). The
+credential half of the bridge is done on both sides.
 
-The app calls `UseHttpsRedirection()`, and in development it listens on `localhost` only. For an
-agent on another host, publish a plain HTTP listener — the redirect middleware finds no HTTPS
-port, logs one warning (`Failed to determine the https port for redirect`) and then passes
-requests through, so HTTP works cleanly:
+## 2. Make sure the API's HTTP listener is up (same host: no firewall rule needed)
+
+The app calls `UseHttpsRedirection()`, and in development it listens on `localhost` only. Publish
+a plain HTTP listener — the redirect middleware finds no HTTPS port, logs one warning
+(`Failed to determine the https port for redirect`) and then passes requests through, so HTTP
+works cleanly:
 
 ```bash
 cd api/UserService
-dotnet run --urls http://0.0.0.0:5080
+dotnet run --urls http://0.0.0.0:5080     # same host: http://127.0.0.1:5080/mcp is enough
 ```
 
-Windows needs an inbound rule for the port (one time, elevated PowerShell):
+Only for the two-machine layout: Windows needs an inbound rule for the port (one time, elevated
+PowerShell):
 
 ```powershell
 New-NetFirewallRule -DisplayName "DemoAI MCP 5080" -Direction Inbound -LocalPort 5080 -Protocol TCP -Action Allow
@@ -76,13 +84,16 @@ path between the two machines.
 
 On the Hermes machine (`~/.hermes/`):
 
-1. Append the block from `hermes/config.yaml` (this repo) to `~/.hermes/config.yaml`, replacing
-   `DEMOAPI-HOST` with the API machine's IP or hostname. If a `mcp_servers:` key already exists,
-   put `demoapi:` under it.
-2. Append `DEMOAPI_SERVICE_KEY=<the shared secret>` to `~/.hermes/.env` — see `hermes/.env.example`.
-   Keeping the secret out of `config.yaml` matters: with the `${...}` reference, an unset variable
-   makes Hermes fail closed and name the missing variable in the server status, whereas a literal
-   key pasted into the URL would just show up as a puzzling 401.
+1. Append the block from `hermes/config.yaml` (this repo) to `~/.hermes/config.yaml`. Set the
+   port to the deployed API's listener (5080 for `--urls http://0.0.0.0:5080`, 8080 for docker
+   compose, 5000 for a bare binary started without `--urls`). If a `mcp_servers:` key already
+   exists, put `demoapi:` under it. On the deployed host the block is currently **missing** —
+   the whole `mcp_servers:` example in its `config.yaml` is still commented out.
+2. `DEMOAPI_SERVICE_KEY=<the shared secret>` is already in `~/.hermes/.env` on the deployed
+   host (confirmed to match the API's `serviceKey`); for a fresh machine see
+   `hermes/.env.example`. Keeping the secret out of `config.yaml` matters: with the `${...}`
+   reference, an unset variable makes Hermes fail closed and name the missing variable in the
+   server status, whereas a literal key pasted into the URL would just show up as a puzzling 401.
 3. Restart Hermes (or reload its MCP servers) and check that `demoapi` is connected with 2 tools.
 
 ## 5. Smoke test, then what to read
