@@ -45,6 +45,49 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
     }
 
     /// <summary>
+    /// Performs the MCP initialize handshake and returns the session id the server issued.
+    /// The server runs stateful (Program.cs), which means a bare tools/list is rejected with
+    /// 400 because there is no session to answer it - exactly what a real MCP client avoids
+    /// by initializing first. Returning the id is what lets the follow-up request carry it.
+    /// </summary>
+    private static async Task<(HttpResponseMessage Response, string? SessionId)> InitializeMcpAsync(
+        HttpClient client, string? serviceKey = null, string? bearer = null)
+    {
+        var req = McpRequest(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            method = "initialize",
+            @params = new
+            {
+                protocolVersion = "2025-06-18",
+                clientInfo = new { name = "demoai-tests", version = "1.0" },
+                capabilities = new { }
+            }
+        });
+        if (serviceKey is not null) req.Headers.Add("X-Service-Key", serviceKey);
+        if (bearer is not null)
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer);
+
+        var res = await client.SendAsync(req);
+        var session = res.Headers.TryGetValues("Mcp-Session-Id", out var values)
+            ? values.FirstOrDefault()
+            : null;
+        return (res, session);
+    }
+
+    private static async Task<HttpResponseMessage> ToolsListAsync(
+        HttpClient client, string? sessionId, string? serviceKey = null)
+    {
+        var req = McpRequest(new { jsonrpc = "2.0", id = 2, method = "tools/list" });
+        if (sessionId is not null) req.Headers.Add("Mcp-Session-Id", sessionId);
+        // Every request carries the key, not just the first: sessions identify the conversation,
+        // they are not a substitute for authenticating each call.
+        if (serviceKey is not null) req.Headers.Add("X-Service-Key", serviceKey);
+        return await client.SendAsync(req);
+    }
+
+    /// <summary>
     /// /api/audit is [Authorize], so the range tests need a real token. Minted through the
     /// login endpoint rather than hand-built, matching how AuditTests does it.
     /// </summary>
@@ -144,17 +187,14 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
     [Fact]
     public async Task McpEndpoint_WithoutAnyCredential_IsUnauthorized()
     {
-        var req = McpRequest(new { jsonrpc = "2.0", id = 1, method = "tools/list" });
-        var resp = await _client.SendAsync(req);
+        var (resp, _) = await InitializeMcpAsync(_client);
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
     }
 
     [Fact]
     public async Task McpEndpoint_WithWrongServiceKey_IsUnauthorized()
     {
-        var req = McpRequest(new { jsonrpc = "2.0", id = 1, method = "tools/list" });
-        req.Headers.Add("X-Service-Key", "definitely-not-the-key");
-        var resp = await _client.SendAsync(req);
+        var (resp, _) = await InitializeMcpAsync(_client, "definitely-not-the-key");
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
     }
 
@@ -166,9 +206,7 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
         var username = "jwtuser" + Guid.NewGuid().ToString("N")[..8];
         await AuthenticateAsync(username);
 
-        var req = McpRequest(new { jsonrpc = "2.0", id = 1, method = "tools/list" });
-        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _token!);
-        var resp = await _client.SendAsync(req);
+        var (resp, _) = await InitializeMcpAsync(_client, bearer: _token!);
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
     }
 
@@ -183,6 +221,38 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
             Headers = { { "X-Service-Key", TestServiceKey.Value } }
         });
         Assert.Equal(HttpStatusCode.Unauthorized, resp.StatusCode);
+    }
+
+    [Fact]
+    public async Task ServiceKeyEnvVar_WinsOverTheConfiguredKey()
+    {
+        // The README tells operators to set SERVICE_KEY instead of editing a file, so the
+        // name of that variable is part of the contract. This pins it: the environment value
+        // must be the one the endpoint accepts, and the key the host configured directly
+        // (which every other test here uses) must stop working for that host.
+        const string envKey = "env-supplied-service-key-8b41";
+        Environment.SetEnvironmentVariable("SERVICE_KEY", envKey);
+        try
+        {
+            using var factory = new EnvKeyFactory();
+            var client = factory.CreateClient();
+
+            var fromEnv = await InitializeMcpAsync(client, envKey);
+            Assert.Equal(HttpStatusCode.OK, fromEnv.Response.StatusCode);
+            Assert.NotNull(fromEnv.SessionId);
+
+            var fromConfig = await InitializeMcpAsync(client, TestServiceKey.Value);
+            Assert.Equal(HttpStatusCode.Unauthorized, fromConfig.Response.StatusCode);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("SERVICE_KEY", null);
+        }
+    }
+
+    private sealed class EnvKeyFactory : InMemoryApiFactory
+    {
+        public EnvKeyFactory() : base("EnvKeyTestDb") { }
     }
 
     // ---------- the account store is not public ----------
@@ -226,15 +296,27 @@ public class AuditRangeAndServiceKeyTests : IClassFixture<InMemoryFactory>
     [Fact]
     public async Task McpEndpoint_WithValidServiceKey_ListsAuditTools()
     {
-        var req = McpRequest(new { jsonrpc = "2.0", id = 1, method = "tools/list" });
-        req.Headers.Add("X-Service-Key", TestServiceKey.Value);
-        var resp = await _client.SendAsync(req);
+        var (init, session) = await InitializeMcpAsync(_client, TestServiceKey.Value);
+        Assert.Equal(HttpStatusCode.OK, init.StatusCode);
+
+        var resp = await ToolsListAsync(_client, session, TestServiceKey.Value);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
 
         var body = await resp.Content.ReadAsStringAsync();
         // The tools Hermes needs to answer "who logged in in the last 24 hours".
         Assert.Contains("audit_search", body);
         Assert.Contains("audit_categories", body);
+    }
+
+    [Fact]
+    public async Task McpEndpoint_WithoutInitializing_IsRejected()
+    {
+        // Pins the deliberate choice to run the transport stateful (Program.cs). A stateless
+        // server answers this; a stateful one refuses, because a real MCP client always
+        // initializes first and that handshake is what lets clients that expect a session -
+        // including legacy SSE ones - connect instead of hanging until they time out.
+        var resp = await ToolsListAsync(_client, sessionId: null, TestServiceKey.Value);
+        Assert.Equal(HttpStatusCode.BadRequest, resp.StatusCode);
     }
 
     [Fact]

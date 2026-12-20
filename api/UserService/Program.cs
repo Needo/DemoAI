@@ -137,9 +137,12 @@ DefaultConfig("Hermes:Endpoint", "https://mock.hermees.ai/v1");
 DefaultConfig("Hermes:ChatPath", "/chat/completions");
 DefaultConfig("Hermes:SchedulePath", "/schedules");
 
-// Overrides saved from the Settings page
+// Overrides saved from the Settings page. Skipped under the Testing environment: that file
+// belongs to whichever developer machine the tests run on, and letting it in makes the
+// Hermes endpoint - and once set, the service key - depend on a file that is not in the
+// repository, so a green run stops meaning anything.
 var hermesFile = Path.Combine(builder.Environment.ContentRootPath, "hermes-settings.json");
-if (File.Exists(hermesFile))
+if (File.Exists(hermesFile) && !string.Equals(builder.Environment.EnvironmentName, "Testing", StringComparison.OrdinalIgnoreCase))
 {
     try
     {
@@ -149,8 +152,9 @@ if (File.Exists(hermesFile))
         if (!string.IsNullOrWhiteSpace(saved?.Endpoint)) builder.Configuration["Hermes:Endpoint"] = saved.Endpoint;
         if (!string.IsNullOrWhiteSpace(saved?.ApiKey)) builder.Configuration["Hermes:ApiKey"] = saved.ApiKey;
 
-        // The MCP machine credential is read from the same gitignored file but through its own
-        // record, so it survives even though the Settings page writes back only Endpoint/ApiKey.
+        // The MCP machine credential lives in the same gitignored file but is read through its
+        // own record, and SettingsController merges into the file instead of rewriting it, so
+        // saving the Settings page cannot wipe this credential.
         var secrets = JsonSerializer.Deserialize<HermesSecretsDto>(
             File.ReadAllText(hermesFile),
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
@@ -163,6 +167,12 @@ if (File.Exists(hermesFile))
     }
 }
 
+// The MCP machine credential, from the environment. Read after the settings file so an
+// environment variable wins over the file: a deployment can carry the secret without
+// depending on a file the Settings page also rewrites. Mirrors how JWT_KEY is resolved.
+var serviceKeyEnv = Environment.GetEnvironmentVariable("SERVICE_KEY");
+if (!string.IsNullOrWhiteSpace(serviceKeyEnv)) builder.Configuration["ServiceKey:Key"] = serviceKeyEnv;
+
 builder.Services.AddHttpClient<HermesClient>();
 
 // Audit trail. IHttpContextAccessor lets AuditService stamp each row with the acting user,
@@ -170,11 +180,23 @@ builder.Services.AddHttpClient<HermesClient>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddScoped<AuditService>();
 
-// MCP server exposing the audit tools to Hermes. Stateless: each tool call is a single
-// request, which suits a scheduler or agent that connects per question rather than holding
-// a session open.
+// MCP server exposing the audit tools to Hermes.
+// Stateful, and legacy SSE is enabled, so both streamable-HTTP (/mcp) and the older
+// SSE transport (/sse and /message) are served. In stateless mode the SDK does not map
+// the GET/DELETE MCP endpoints at all and refuses legacy SSE outright, which leaves a
+// client that expects either of those hanging until its connect timeout expires rather
+// than getting a clean error. Sessions cost an entry per connected client here, which is
+// trivial next to an agent that cannot connect at all.
 builder.Services.AddMcpServer()
-    .WithHttpTransport(opts => opts.Stateless = true)
+    .WithHttpTransport(opts =>
+    {
+        opts.Stateless = false;
+#pragma warning disable MCP9004 // legacy SSE has no request backpressure
+        // Accepted deliberately: the point is to be reachable by a client we cannot inspect.
+        // If Hermes turns out to speak streamable HTTP, this line goes away.
+        opts.EnableLegacySse = true;
+#pragma warning restore MCP9004
+    })
     .WithTools<AuditMcpTools>();
 
 var app = builder.Build();

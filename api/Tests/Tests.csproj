@@ -15,6 +15,11 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The service-key precedence test sets a process-wide environment variable, so test
+         collections must not run in parallel or they would see each other's credentials. -->
+    <Content Include="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\UserService\UserService.csproj" />
     <ProjectReference Include="..\HermesProxy\HermesProxy.csproj" />
   </ItemGroup>
